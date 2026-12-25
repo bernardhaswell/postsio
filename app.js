@@ -5,7 +5,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const locked = document.body.dataset.mode === 'locked';
 const touch = matchMedia('(pointer:coarse)').matches;
 const view = {set: '', topic: '', state: 'todo', q: ''};
-let lib, used = {}, marksShared = null, saver = null, key = null, shown = [], scrollBack = 0, current = null;
+let lib, used = {}, key = null, shown = [], scrollBack = 0, current = null;
 
 /* ---------- small helpers ---------- */
 let toastTimer;
@@ -121,29 +121,10 @@ async function startLocked() {
 
 /* ---------- used marks ---------- */
 const usedOn = p => used[p.id] !== undefined ? used[p.id] : p.posted || '';   // a date, or '' when not used
-async function mark(p, on) {
-  const value = on ? today() : '';
-  const before = used[p.id];
-  used[p.id] = value;
+function mark(p, on) {
+  used[p.id] = on ? today() : '';
+  store('posts-used', used);
   draw();
-  if (!marksShared) return store('posts-used', used);
-  try { await marksShared.doc('used/' + p.id).set({on: value}); }
-  catch {
-    if (before === undefined) delete used[p.id]; else used[p.id] = before;
-    draw();
-    toast('Couldn’t save that. Try again.');
-  }
-}
-async function connect() {             // only on claude.ai: marks shared between devices, and saving files
-  if (!window.claude?.use) return;
-  window.claude.use('downloads').then(d => { saver = d; });
-  const db = await window.claude.use('db');
-  if (!db) return;
-  db.collection('used').onSnapshot(snap => {
-    marksShared = db;
-    used = Object.fromEntries(snap.docs.map(d => [d.id, String(d.data().on || '')]));
-    draw();
-  }, () => {});
 }
 function takeMarks() {                 // #marks-… carries marks over from another device
   const m = location.hash.match(/^#marks-([\w.-]+)$/);
@@ -183,8 +164,8 @@ function drawLibrary() {
       <ul class="cards">${list.map(card).join('')}</ul></section>`;
   }).join('') || nothing(scope);
   document.querySelectorAll('.shot img').forEach(i => watcher.observe(i));
-  $('foot').innerHTML = `<span>${posts.length} posts. Numbers show the suggested order in each set.</span>` + (marksShared ? ''
-    : window.claude?.use ? '' : '<span>Used marks stay on this device.</span><button class="quiet" id="carry" type="button">Copy marks for another device</button>');
+  $('foot').innerHTML = `<span>${posts.length} posts. Numbers show the suggested order in each set. Used marks stay on this device.</span>
+    <button class="quiet" id="carry" type="button">Copy marks for another device</button>`;
 }
 function nothing(scope) {
   const other = scope.filter(inTopic).length;
@@ -210,7 +191,6 @@ async function copy(text, said) {
 async function saveImage(p, blob) {
   const name = p.id + '.png', file = new File([blob], name, {type: 'image/png'});
   try {
-    if (saver) { await saver.save({filename: name, data: blob}); return; }
     if (touch && navigator.canShare?.({files: [file]})) { await navigator.share({files: [file]}); return; }
   } catch (e) { if (e.name !== 'AbortError') toast('Image wasn’t saved'); return; }
   const a = document.createElement('a');
@@ -304,7 +284,6 @@ function start() {
   takeMarks();
   $('lock-now').hidden = !locked;
   draw();
-  connect();
 }
 const pick = (id, name) => $(id).onclick = e => {
   const b = e.target.closest('button');
