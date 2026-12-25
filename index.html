@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Posts library</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src blob: data:; connect-src 'self'; form-action 'none'; base-uri 'none'">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111'/%3E%3Cpath d='M9 10h14M9 16h14M9 22h8' stroke='%23fff' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css?v=26b58013">
+</head>
+<body data-mode="locked">
+
+<main id="lock" hidden>
+  <form id="unlock">
+    <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="10" y="21" width="28" height="20" rx="6"/><path d="M16 21v-6a8 8 0 0 1 16 0v6"/></svg>
+    <h1>Posts</h1>
+    <p id="lock-say">Enter the password to open the library.</p>
+    <input id="lock-user" name="username" autocomplete="username" value="posts" hidden>
+    <input id="lock-pass" type="password" autocomplete="current-password" aria-label="Password" placeholder="Password" required>
+    <label><input id="lock-keep" type="checkbox" checked> Keep this device unlocked</label>
+    <button class="primary" type="submit">Open</button>
+  </form>
+</main>
+
+<div id="library" hidden>
+  <header>
+    <div class="top">
+      <h1>Posts</h1>
+      <label class="search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg>
+        <input id="search" type="search" placeholder="Search" aria-label="Search posts" autocomplete="off" enterkeyhint="search"></label>
+      <button id="lock-now" class="quiet" type="button" hidden>Lock</button>
+    </div>
+    <nav id="sets" aria-label="Sets"></nav>
+    <div class="row">
+      <div id="state" class="segments" role="group" aria-label="Show"></div>
+      <nav id="topics" aria-label="Topics"></nav>
+    </div>
+  </header>
+  <main id="grid"></main>
+  <footer id="foot"></footer>
+</div>
+
+<main id="post" hidden></main>
+<div id="zoom" role="dialog" aria-label="Full size image" hidden></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="app.js?v=cb7196a1"></script>
+</body>
+</html>
