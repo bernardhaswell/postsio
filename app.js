@@ -65,8 +65,36 @@ async function openBlob(file) {
   return new Blob([await crypto.subtle.decrypt({name: 'AES-GCM', iv: bytes(file.iv)}, k, await r.arrayBuffer())], {type: file.type});
 }
 const thumbs = new Map();
-const thumb = p => thumbs.get(p.id) || thumbs.set(p.id, openBlob(p.thumb).then(URL.createObjectURL)
-  .catch(e => { thumbs.delete(p.id); throw e; })).get(p.id);
+const thumb = p => thumbs.get(p.thumb.path) || thumbs.set(p.thumb.path, load(p, 'thumb').then(URL.createObjectURL)
+  .catch(e => { thumbs.delete(p.thumb.path); throw e; })).get(p.thumb.path);
+
+/* An open page can be older than the site. When a file is gone, get the new list and use that. */
+async function load(p, kind) {
+  try { return await openBlob(p[kind]); }
+  catch {
+    await refresh();
+    return openBlob((lib.posts.find(q => q.id === p.id) || p)[kind]);
+  }
+}
+let stamp, refreshing;
+async function fetchLibrary() {        // null when nothing changed since last time
+  const text = await (await get('library.json', true)).text();
+  if (text === stamp) return null;
+  const data = locked ? await openLibrary(JSON.parse(text)) : JSON.parse(text);
+  stamp = text;
+  return data;
+}
+const refresh = () => refreshing ||= (async () => {
+  let next;
+  try { next = await fetchLibrary(); }
+  catch (e) { if (e.name === 'OperationError') location.reload(); throw e; }   // the password was changed
+  if (!next) return;
+  const renew = p => next.posts.find(q => q.id === p?.id) || null;
+  shown = shown.map(renew).filter(Boolean);
+  current = renew(current);
+  adopt(next);
+  draw();
+})().finally(() => { refreshing = null; });
 
 /* ---------- lock ---------- */
 function keyShelf(action) {            // remembers the opened key on this device; it can't be exported
@@ -88,16 +116,15 @@ async function keyFromPassword(password, lock) {
   const raw = await crypto.subtle.decrypt({name: 'AES-GCM', iv: bytes(lock.iv)}, wrap, bytes(lock.private));
   return crypto.subtle.importKey('pkcs8', raw, {name: 'RSA-OAEP', hash: 'SHA-256'}, false, ['decrypt']);
 }
-async function openLibrary(privateKey) {
-  const box = await (await get('library.json', true)).json();
-  const raw = await crypto.subtle.decrypt({name: 'RSA-OAEP'}, privateKey, bytes(box.key));
+async function openLibrary(box) {
+  const raw = await crypto.subtle.decrypt({name: 'RSA-OAEP'}, key, bytes(box.key));
   const k = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
   return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name: 'AES-GCM', iv: bytes(box.iv)}, k, bytes(box.data))));
 }
 async function startLocked() {
   try {
     key = await keyShelf(s => s.get('key'));
-    if (key) { lib = await openLibrary(key); return start(); }
+    if (key) { return start(await fetchLibrary()); }
   } catch { key = null; }
   $('lock').hidden = false;
   $('unlock').onsubmit = async e => {
@@ -109,11 +136,11 @@ async function startLocked() {
       const lock = await (await get('lock.json', true)).json();
       try { key = await keyFromPassword($('lock-pass').value.trim(), lock); }
       catch { $('lock-say').textContent = 'That password didn’t work. Try again.'; $('lock-pass').select(); return; }
-      lib = await openLibrary(key);
+      const data = await fetchLibrary();
       if ($('lock-keep').checked) await keyShelf(s => s.put(key, 'key')).catch(() => {});
       $('lock-pass').value = '';
       $('lock').hidden = true;
-      start();
+      start(data);
     } catch { $('lock-say').textContent = 'Couldn’t load the library. Check your connection and try again.'; }
     finally { button.disabled = false; }
   };
@@ -234,16 +261,16 @@ function drawPost(p) {
 }
 let full = {};
 async function showImage(p) {
-  if (full.id !== p.id) {
+  if (full.path !== p.image.path) {
     if (full.url) URL.revokeObjectURL(full.url);
-    full = {id: p.id};
+    full = {path: p.image.path};
     const quick = await thumb(p).catch(() => '');
     if (current !== p) return;
     if (quick && !full.url) $('big').innerHTML = `<img alt="" src="${quick}">`;
     try {
-      const blob = await openBlob(p.image);
+      const blob = await load(p, 'image');
       if (current !== p) return;
-      full = {id: p.id, blob, url: URL.createObjectURL(blob)};
+      full = {path: p.image.path, blob, url: URL.createObjectURL(blob)};
     } catch { full = {}; if (current === p) toast('The full image didn’t load'); return; }
   }
   if (!full.url) return;
@@ -278,8 +305,12 @@ function draw() {
   if (p) drawPost(p); else drawLibrary();
   if (moved) scrollTo(0, p ? 0 : scrollBack);
 }
-function start() {
+function adopt(data) {
+  lib = data;
   for (const p of lib.posts) p.find = [p.title, p.text, p.reply, p.public, p.weak, p.topics.join(' '), lib.sets.find(s => s.id === p.set).name].join(' ').toLowerCase();
+}
+function start(data) {
+  adopt(data);
   used = store('posts-used') || {};
   takeMarks();
   $('lock-now').hidden = !locked;
@@ -311,6 +342,9 @@ $('foot').addEventListener('click', e => {
 });
 $('lock-now').onclick = async () => { await keyShelf(s => s.delete('key')).catch(() => {}); location.reload(); };
 addEventListener('hashchange', () => { if (lib) { takeMarks(); draw(); } });
+document.addEventListener('visibilitychange', () => {
+  if (lib && !document.hidden && $('zoom').hidden) refresh().catch(() => {});
+});
 addEventListener('keydown', e => {
   if (!lib || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === 'Escape') { if (!$('zoom').hidden) closeZoom(); else if (current) location.hash = 'library'; }
@@ -320,6 +354,6 @@ addEventListener('keydown', e => {
 });
 
 if (locked) startLocked();
-else get('library.json', true).then(r => r.json()).then(d => { lib = d; start(); })
+else fetchLibrary().then(start)
   .catch(() => { document.body.textContent = 'The library didn’t load. Refresh to try again.'; });
 }
