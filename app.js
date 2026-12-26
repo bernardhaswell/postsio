@@ -190,7 +190,7 @@ function wipe(change, from) {
 const shot = (p, big) => `<span class="shot ${usedOn(p) ? 'used' : ''}" data-p="${p.id}"><img data-id="${p.id}" alt="${big ? esc(p.title) : ''}"><span class="tag">Used</span></span>`;
 const at = i => `background-position:${(i * 37 + 12) % 100}% ${(i * 53 + 20) % 100}%`;
 const tile = (p, i) => `<button class="tile" style="--i:${i}" data-open="${p.id}">${shot(p)}<strong>${esc(p.title)}</strong></button>`;
-const poster = (r, i, tag = 'button') => `<${tag} class="poster" style="--i:${i};${at(i)}" ${tag === 'button' ? `data-open="${r.id}"` : ''}><h3>${esc(r.title)}</h3><small>${r.words.toLocaleString('en-GB')} words, ${r.exhibits} charts and tables</small></${tag}>`;
+const poster = (r, i, tag = 'button') => `<${tag} class="poster" style="--i:${i};${at(i)}" ${tag === 'button' ? `data-open="${r.id}"` : ''}><h3>${r.version ? `<span class="version">${esc(r.version)}</span>` : ''}${esc(r.title)}</h3><small>${r.words.toLocaleString('en-GB')} words, ${r.exhibits} charts and tables</small></${tag}>`;
 const tabs = (name, items, now) => `<div class="tabs" role="group" data-tabs="${name}"><i class="still"></i>${Object.entries(items).map(([k, n]) => `<button data-tab="${k}" aria-pressed="${k === now}">${esc(n)}</button>`).join('')}</div>`;
 const icon = (act, name, label) => `<button class="ic" data-act="${act}" data-tip="${label}" aria-label="${label}">${svg(name)}</button>`;
 const queueBtn = () => `<button class="ic count" data-act="queue" data-tip="Queue" aria-label="Open the queue">${svg('list')}<span class="badge">${roll('queue', queue.length)}</span></button>`;
@@ -271,7 +271,7 @@ const V = {
     <aside class="pane"><div class="frame" id="pane"></div></aside></div>`
 };
 const pickSet = () => S.tab === 'posts' ? tabs('set', allSets(), S.set) : '';
-const pickList = () => S.tab === 'reports' ? `<ul data-list>${lib.reports.map((r, i) => `<li class="row"><div class="face"><button class="open" data-open="${r.id}"><span class="shot poster" style="${at(i)}"></span><strong>${esc(r.title)}</strong></button></div></li>`).join('')}</ul>`
+const pickList = () => S.tab === 'reports' ? `<ul data-list>${lib.reports.map((r, i) => `<li class="row"><div class="face"><button class="open" data-open="${r.id}"><span class="shot poster" style="${at(i)}"></span><strong>${esc(r.title)}${r.version ? `<span class="version">${esc(r.version)}</span>` : ''}</strong></button></div></li>`).join('')}</ul>`
   : `<ul data-list>${chosen().map(p => `<li class="row"><div class="face"><button class="open" data-open="${p.id}">${shot(p)}<strong>${esc(p.title)}</strong></button>${add(p.id)}</div></li>`).join('')}</ul>${chosen().length ? '' : nothing()}`;
 const wide = () => design.v === 'queue' && matchMedia('(min-width:960px)').matches;
 
@@ -354,7 +354,7 @@ const postBody = p => { const n = xLength(p.text); return `<div class="post"><bu
 const setList = id => tiles(lib.posts.filter(p => p.set === id && showing(p)));
 const page = {
   post: p => topBar(arrows(p.id) + queueBtn()) + postBody(p),
-  report: r => `${topBar(`${arrows(r.id)}<button class="btn" id="open-move" type="button">Move to Substack</button>`)}<section class="cover hero"><h1>${esc(r.title)}</h1><p>${esc(r.deck)}</p></section><div class="desk" id="desk"><p class="none">Opening…</p></div>`,
+  report: r => `${topBar(`${arrows(r.id)}<button class="btn" id="open-move" type="button">Move to Substack</button>`)}<section class="cover hero"><h1>${esc(r.title)}</h1><p>${esc(r.deck)}</p>${r.version ? `<p><span class="version">${esc(r.version)}</span></p>` : ''}</section><div class="desk" id="desk"><p class="none">Opening…</p></div>`,
   set: s => { const isR = s === 'reports', set = lib.sets.find(x => x.id === s); return `<div class="setpage">${topBar(isR ? '' : queueBtn())}<section class="cover hero"><h1>${isR ? 'Reports' : esc(set.name)}</h1></section>
     ${isR ? posters() : `<div class="tools">${tabs('show', SHOW, S.show)}</div>${set.notes ? `<details><summary>Notes on this set</summary><div class="md">${markdown(set.notes)}</div></details>` : ''}<div id="setlist" data-of="${s}">${setList(s)}</div>`}</div>`; },
   search: () => `${topBar()}<div class="find"><label>${svg('search')}<input id="q" type="search" placeholder="Search posts and reports" aria-label="Search posts and reports" autocomplete="off" enterkeyhint="search" value="${esc(S.q || '')}"></label></div><div id="hits">${hits()}</div>`

@@ -19,15 +19,15 @@ async function drawReport(r) {                       // fills #desk on a page th
 function showArticle(r, art) {
   const pics = art.blocks.filter(b => b.type === 'exhibit'), blobs = new Map();
   const blob = e => blobs.get(e.n) || blobs.set(e.n, openBlob(e.image).catch(err => { blobs.delete(e.n); throw err; })).get(e.n);
-  const at = n => pics.find(e => e.n === +n), doneKey = 'moved-' + r.id, done = new Set(store(doneKey) || []), mine = sheet;
+  const at = n => n === 'cover' ? art.cover : pics.find(e => e.n === +n), doneKey = 'moved-' + r.id, done = new Set(store(doneKey) || []), mine = sheet;
   const row = (id, name) => `<li data-step="${id}"><span title="${esc(name)}">${esc(name)}</span><button type="button" data-do="${id}">Copy</button></li>`;
-  const desk = $('desk');
-  desk.innerHTML = `<article class="article">${art.blocks.map(b => b.html || `<figure class="pic" data-n="${b.n}">
-      <button class="see" type="button" data-see="${b.n}" aria-label="See exhibit ${b.n} full size"><img width="${b.w}" height="${b.h}" alt="Exhibit ${b.n}. ${esc(b.title)}"></button>
+  const desk = $('desk'), says = e => e.n === 'cover' ? e.title : `Exhibit ${e.n}. ${e.title}`;
+  desk.innerHTML = `<article class="article">${[art.cover, ...art.blocks].filter(Boolean).map(b => b.html || `<figure class="pic" data-n="${b.n}">
+      <button class="see" type="button" data-see="${b.n}" aria-label="See ${b.n === 'cover' ? 'the cover' : 'exhibit ' + b.n} full size"><img width="${b.w}" height="${b.h}" alt="${esc(says(b))}"></button>
       <div><button type="button" data-do="${b.n}">Copy image</button><button type="button" data-save="${b.n}">Save</button></div></figure>`).join('')}</article>
     <aside class="move" id="move" aria-label="Move to Substack"><button class="shut" type="button">Close</button><h2>Move to Substack</h2>
       <p>Paste the text first. Marks like [Exhibit 1] show where each picture goes. Click a mark, delete it and paste the picture there.</p>
-      <ol>${row('title', 'Title')}${row('deck', 'Subtitle')}${row('text', 'All the text')}</ol>
+      <ol>${row('title', 'Title')}${row('deck', 'Subtitle')}${row('text', 'All the text')}${art.cover ? row('cover', 'Cover picture') + row('credit', 'Cover caption') : ''}</ol>
       <div class="go"><button class="btn hit" type="button" id="next-pic"></button></div>
       <ol class="many">${pics.map(e => row(e.n, `${e.n}. ${e.title}`)).join('')}</ol>
       <div class="go"><button class="btn" type="button" id="all-pics">Save all ${pics.length} pictures</button>
@@ -67,6 +67,8 @@ function showArticle(r, art) {
   const act = async id => {
     if (id === 'title' || id === 'deck') { if (await copy(art[id], null, id === 'title' ? 'Title copied' : 'Subtitle copied')) tick(id); return; }
     if (id === 'text') return put(rich(body(e => `<p>${esc(mark(e))}</p>`)), 'Text copied', id);
+    if (id === 'credit') { if (await copy(art.cover.title, null, 'Caption copied')) tick(id); return; }
+    if (id === 'cover') return put({'image/png': blob(art.cover).then(asPng)}, 'Cover copied', id);
     return put({'image/png': blob(at(id))}, `Picture ${id} copied`, id);
   };
   const dataUrl = b => new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(f.result); f.onerror = no; f.readAsDataURL(b); });
@@ -104,6 +106,12 @@ function showArticle(r, art) {
     } else if (b.classList.contains('shut')) $('move').classList.remove('up');
   };
   $('open-move').onclick = () => $('move').classList.toggle('up');
+}
+async function asPng(photo) {                         // the clipboard takes no JPEG
+  const bits = await createImageBitmap(photo), c = document.createElement('canvas');
+  c.width = bits.width; c.height = bits.height;
+  c.getContext('2d').drawImage(bits, 0, 0);
+  return new Promise(done => c.toBlob(done, 'image/png'));
 }
 const fileName = e => e.file.split('/').pop();
 async function saveAll(r, files) {

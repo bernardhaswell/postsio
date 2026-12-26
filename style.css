@@ -263,3 +263,6 @@ details{margin:20px var(--g) 0;background:var(--card);border-radius:20px}summary
 .v-queue h1{font-size:clamp(42px,5vw,60px)}
 @media(max-width:899px){.leaf h2{font-size:min(34px,8.2vw)}}
 .reel:focus-visible{outline:0}.reel:focus-visible+.now h1{text-decoration:underline;text-decoration-thickness:3px;text-underline-offset:6px}
+/* which version of a report this is */
+.version{display:inline-block;padding:5px 11px;border-radius:20px;background:rgb(var(--veil)/.62);color:var(--on);font-size:13px;line-height:1.25;letter-spacing:0;font-weight:500}.poster h3 .version{display:table;margin-bottom:12px}
+.face strong .version{display:block;padding:3px 0 0;background:none;color:inherit;opacity:.72;font-weight:400}
