@@ -5,7 +5,8 @@ const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const locked = document.body.dataset.mode === 'locked';
 const touch = matchMedia('(pointer:coarse)').matches;
 const view = {set: '', topic: '', state: 'todo', q: ''};
-let lib, used = {}, key = null, shown = [], scrollBack = 0, current = null;
+let lib, used = {}, key = null, shown = [], current = null;
+const scrollBack = {};
 
 /* ---------- small helpers ---------- */
 let toastTimer;
@@ -73,7 +74,7 @@ async function load(p, kind) {
   try { return await openBlob(p[kind]); }
   catch {
     await refresh();
-    return openBlob((lib.posts.find(q => q.id === p.id) || p)[kind]);
+    return openBlob((findItem(p.id) || p)[kind]);
   }
 }
 let stamp, refreshing;
@@ -84,15 +85,15 @@ async function fetchLibrary() {        // null when nothing changed since last t
   stamp = text;
   return data;
 }
+const findItem = id => [...lib.posts, ...lib.reports].find(p => p.id === id) || null;
 const refresh = () => refreshing ||= (async () => {
   let next;
   try { next = await fetchLibrary(); }
   catch (e) { if (e.name === 'OperationError') location.reload(); throw e; }   // the password was changed
   if (!next) return;
-  const renew = p => next.posts.find(q => q.id === p?.id) || null;
-  shown = shown.map(renew).filter(Boolean);
-  current = renew(current);
   adopt(next);
+  shown = shown.map(p => findItem(p.id)).filter(Boolean);
+  current = current && findItem(current.id);
   draw();
 })().finally(() => { refreshing = null; });
 
@@ -205,7 +206,7 @@ const card = p => `<li class="${usedOn(p) ? 'done' : ''}"><a href="#${p.id}"><sp
 const watcher = new IntersectionObserver(list => list.forEach(async e => {
   if (!e.isIntersecting) return;
   watcher.unobserve(e.target);
-  const p = lib.posts.find(p => p.id === e.target.dataset.id);
+  const p = findItem(e.target.dataset.id);
   try { e.target.src = await thumb(p); await e.target.decode(); e.target.classList.add('on'); }
   catch { e.target.alt = 'Image didn’t load'; e.target.classList.add('on'); }
 }), {rootMargin: '600px'});
@@ -215,17 +216,17 @@ async function copy(text, said) {
   try { await navigator.clipboard.writeText(text); toast(said); }
   catch { toast('Couldn’t copy. Select the text instead.'); }
 }
-async function saveImage(p, blob) {
-  const name = p.id + '.png', file = new File([blob], name, {type: 'image/png'});
+async function save(name, blob, what) {
+  const file = new File([blob], name, {type: blob.type});
   try {
     if (touch && navigator.canShare?.({files: [file]})) { await navigator.share({files: [file]}); return; }
-  } catch (e) { if (e.name !== 'AbortError') toast('Image wasn’t saved'); return; }
+  } catch (e) { if (e.name !== 'AbortError') toast(what + ' wasn’t saved'); return; }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-  toast('Image saved');
+  toast(what + ' saved');
 }
 function drawPost(p) {
   const list = shown.includes(p) ? shown : lib.posts.filter(q => q.set === p.set);
@@ -284,7 +285,7 @@ async function showImage(p) {
     $('zoom').querySelector('button').focus();
   };
   $('save').disabled = $('copy-image').disabled = false;
-  $('save').onclick = () => saveImage(p, blob);
+  $('save').onclick = () => save(p.id + '.png', blob, 'Image');
   $('copy-image').onclick = async () => {
     try { await navigator.clipboard.write([new ClipboardItem({'image/png': blob})]); toast('Image copied'); }
     catch { toast('Couldn’t copy the image. Use Save image.'); }
@@ -293,20 +294,81 @@ async function showImage(p) {
 function closeZoom() { $('zoom').hidden = true; $('zoom').innerHTML = ''; document.body.style.overflow = ''; $('big')?.focus(); }
 $('zoom').onclick = closeZoom;
 
+/* ---------- reports ---------- */
+const reportFile = r => `ProcessWindow ${r.title.replace(/[^\w\s-]/g, '').trim()}.pdf`;
+function drawReports() {
+  $('grid').innerHTML = lib.reports.length ? `<ul class="reports">${lib.reports.map(r => `<li>
+    <a class="cover" href="#${r.id}" tabindex="-1" aria-hidden="true"><img alt="" data-id="${r.id}"></a>
+    <div class="about"><h2><a href="#${r.id}">${esc(r.title)}</a></h2><p>${esc(r.summary)}</p>
+      <small>${esc([niceDate(r.date), `${r.pages} pages`, `${r.minutes} min read`].join(', '))}</small>
+      <div><a class="primary" href="#${r.id}">Read</a><button class="second" type="button" data-pdf="${r.id}">Save PDF</button></div></div></li>`).join('')}</ul>`
+    : '<div class="empty"><h2>No reports yet</h2><p>They appear here when they are ready.</p></div>';
+  document.querySelectorAll('.cover img').forEach(i => watcher.observe(i));
+  $('foot').innerHTML = '<span>Drafts to read. The PDF is the same report, laid out for print.</span>';
+}
+async function savePdf(r, button) {
+  button.disabled = true;
+  try { await save(reportFile(r), await load(r, 'pdf'), 'PDF'); }
+  catch { toast('The PDF didn’t load'); }
+  button.disabled = false;
+}
+let sheet = {};
+async function drawReport(r) {
+  if (sheet.path === r.html.path) return;            // already on screen, keep the reader's place
+  sheet = {path: r.html.path};
+  const i = lib.reports.indexOf(r);
+  const nav = (q, label, d) => `<a class="nav" aria-label="${label}" ${q ? `href="#${q.id}"` : 'aria-disabled="true"'}><svg viewBox="0 0 20 20"><path d="${d}"/></svg></a>`;
+  $('report').innerHTML = `<div class="bar"><a class="back" href="#reports">Reports</a>
+    ${nav(lib.reports[i - 1], 'Previous report', 'm12.5 4-6 6 6 6')}${nav(lib.reports[i + 1], 'Next report', 'm7.5 4 6 6-6 6')}
+    <button class="primary" type="button" data-pdf="${r.id}">Save PDF</button></div><p>Opening…</p>`;
+  try {
+    const text = await (await load(r, 'html')).text();
+    if (current?.id !== r.id) return;
+    const frame = document.createElement('iframe');
+    frame.title = r.title;
+    frame.setAttribute('sandbox', 'allow-same-origin allow-popups allow-popups-to-escape-sandbox');   // no scripts
+    frame.srcdoc = text;
+    frame.onload = () => {
+      const doc = frame.contentDocument;
+      doc.querySelectorAll('a[href^="http"]').forEach(a => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
+      const fit = () => { frame.style.height = doc.body.offsetHeight + 'px'; };
+      new ResizeObserver(fit).observe(doc.body);
+      doc.addEventListener('keydown', e => { if (e.key === 'Escape') location.hash = 'reports'; });
+      fit();
+    };
+    $('report').querySelector('p').replaceWith(frame);
+  } catch {
+    sheet = {};
+    const p = $('report').querySelector('p');
+    if (p) p.textContent = 'The report didn’t load. Go back and try again.';
+  }
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-pdf]');
+  if (b) savePdf(findItem(b.dataset.pdf), b);
+});
+
 /* ---------- moving around ---------- */
+let place = null;
 function draw() {
-  const p = lib.posts.find(p => '#' + p.id === location.hash) || null;
-  const moved = p !== current;
-  if (moved && !current) scrollBack = scrollY;
+  const item = findItem(location.hash.slice(1)), isReport = lib.reports.includes(item);
+  const tab = isReport || location.hash === '#reports' ? 'reports' : 'posts', to = item ? item.id : tab, moved = to !== place;
+  if (moved && place && !current) scrollBack[place] = scrollY;
   if (moved && !$('zoom').hidden) closeZoom();
-  current = p;
-  $('library').hidden = !!p;
-  $('post').hidden = !p;
-  if (p) drawPost(p); else drawLibrary();
-  if (moved) scrollTo(0, p ? 0 : scrollBack);
+  current = item; place = to;
+  $('library').hidden = !!item;
+  $('post').hidden = !item || isReport;
+  $('report').hidden = !isReport;
+  if (!isReport) { sheet = {}; $('report').innerHTML = ''; }
+  for (const id of ['find', 'sets', 'filters']) $(id).hidden = tab === 'reports';
+  [...$('tabs').children].forEach(a => a.getAttribute('href') === (tab === 'reports' ? '#reports' : '#library')
+    ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  if (isReport) drawReport(item); else if (item) drawPost(item); else if (tab === 'reports') drawReports(); else drawLibrary();
+  if (moved) scrollTo(0, item ? 0 : scrollBack[to] || 0);
 }
 function adopt(data) {
   lib = data;
+  lib.reports ||= [];
   for (const p of lib.posts) p.find = [p.title, p.text, p.reply, p.public, p.weak, p.topics.join(' '), lib.sets.find(s => s.id === p.set).name].join(' ').toLowerCase();
 }
 function start(data) {
@@ -347,10 +409,10 @@ document.addEventListener('visibilitychange', () => {
 });
 addEventListener('keydown', e => {
   if (!lib || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.key === 'Escape') { if (!$('zoom').hidden) closeZoom(); else if (current) location.hash = 'library'; }
+  if (e.key === 'Escape') { if (!$('zoom').hidden) closeZoom(); else if (current) location.hash = lib.reports.includes(current) ? 'reports' : 'library'; }
   if (current && $('zoom').hidden && (e.key === 'ArrowLeft' || e.key === 'ArrowRight'))
-    $('post').querySelectorAll('.nav')[e.key === 'ArrowLeft' ? 0 : 1].click();
-  if (e.key === '/' && !current && e.target.tagName !== 'INPUT') { e.preventDefault(); $('search').focus(); }
+    $(lib.reports.includes(current) ? 'report' : 'post').querySelectorAll('.nav')[e.key === 'ArrowLeft' ? 0 : 1].click();
+  if (e.key === '/' && place === 'posts' && e.target.tagName !== 'INPUT') { e.preventDefault(); $('search').focus(); }
 });
 
 if (locked) startLocked();
