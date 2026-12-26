@@ -1,33 +1,66 @@
+/* The site itself: four layouts of one library, the pages that open from them, and the posting queue.
+   Springs, rubber band and drag come from UI Moments (MIT, see interaction.js). The stretching tab pill follows
+   Affect UI's segmented control and the tooltip timing its tooltip (MIT, github.com/flohoeller/affectui). */
 'use strict';
-{
-const $ = id => document.getElementById(id);
+const $ = id => document.getElementById(id), root = document.documentElement;
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-const locked = document.body.dataset.mode === 'locked';
+const calm = matchMedia('(prefers-reduced-motion:reduce)').matches, moving = () => !calm;
 const touch = matchMedia('(pointer:coarse)').matches;
-const view = {set: '', topic: '', state: 'todo', q: ''};
-let lib, used = {}, key = null, shown = [], current = null;
-const scrollBack = {};
+const LAYOUTS = {stack: ['Stack', 'Home'], queue: ['Queue', 'Posting days'], gallery: ['Gallery', 'See them all'], spot: ['Spotlight', 'One at a time']};
+const COLOURS = {rose: 'Rose', dream: 'Blue', neon: 'Neon', riptide: 'Riptide', hot: 'Hot', fever: 'Fever'};
+const KINDS = {posts: 'Posts', reports: 'Reports'}, SHOW = {todo: 'To post', used: 'Used', fav: 'Favourites', all: 'All'};
+const ABOUT = {posts: 'Drafts with their image, text and first reply, ready to copy.', reports: 'Outlook articles, ready to move to Substack.'};
+let lib, quiet = 0;                    // until this time a tap is the end of a swipe or drag, not a tap
 
-/* ---------- small helpers ---------- */
-let toastTimer;
-function toast(text) {
-  $('toast').textContent = text;
-  $('toast').classList.add('on');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => $('toast').classList.remove('on'), 1900);
+/* ---------- what this device remembers ---------- */
+const design = {v: 'stack', own: {stack: 'neon', queue: 'dream', gallery: 'rose', spot: 'riptide'}};   // each layout keeps its own colour
+{
+  const kept = store('posts-design');
+  if (LAYOUTS[kept?.v]) design.v = kept.v;
+  for (const v in design.own) if (COLOURS[kept?.own?.[v]]) design.own[v] = kept.own[v];
 }
-function store(name, value) {
-  try {
-    if (value === undefined) return JSON.parse(localStorage.getItem(name));
-    localStorage.setItem(name, JSON.stringify(value));
-  } catch { return null; }
+let used = store('posts-used') || {}, queue = store('posts-queue') || [];
+const favs = new Set(store('posts-fav') || []);
+const S = {tab: 'posts', set: 'all', topic: 'all', show: 'todo', spot: 0, sel: null, stale: false};
+const setQueue = list => { queue = list; store('posts-queue', queue); };
+function paint() {
+  root.dataset.g = design.own[design.v];
+  document.querySelector('[name=theme-color]').content = getComputedStyle(root).getPropertyValue('--bg').trim();
 }
+paint();
+
+const post = id => lib.posts.find(p => p.id === id), report = id => lib.reports.find(r => r.id === id), findItem = id => post(id) || report(id);
 const today = () => {
   const d = new Date();
   return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, '0')).join('-');
 };
-const niceDate = d => /^\d{4}-\d\d-\d\d$/.test(d)
-  ? new Date(d + 'T12:00').toLocaleDateString('en-GB', {day: 'numeric', month: 'short'}) : '';
+const niceDate = d => /^\d{4}-\d\d-\d\d$/.test(d) ? new Date(d + 'T12:00').toLocaleDateString('en-GB', {day: 'numeric', month: 'short'}) : '';
+const usedOn = p => used[p.id] !== undefined ? used[p.id] : p.posted || '';     // a date, or '' when not used
+const left = set => lib.posts.filter(p => p.set === set && !usedOn(p)).length;
+function mark(id, value) {
+  used[id] = value;
+  store('posts-used', used);
+  S.stale = true;
+  const p = post(id), on = !!usedOn(p);
+  document.querySelectorAll(`.shot[data-p="${id}"]`).forEach(e => e.classList.toggle('used', on));
+  document.querySelectorAll(`[data-mark="${id}"]`).forEach(e => e.classList.toggle('ok', on));
+  document.querySelectorAll(`[data-when="${id}"]`).forEach(e => { e.textContent = when(p); });
+  setRoll('left-' + p.set, left(p.set));
+}
+const when = p => usedOn(p) ? `Used${niceDate(usedOn(p)) ? ' on ' + niceDate(usedOn(p)) : ''}` : 'Not used yet';
+function takeMarks() {                 // #marks-used~queue~favourites carries them over from another device
+  const m = location.hash.match(/^#marks-([\w.-]*)(?:~([\w.-]*)~([\w.-]*))?$/);
+  if (!m) return;
+  const [u, q, f] = [m[1], m[2], m[3]].map(s => (s || '').split('.').filter(post));
+  for (const id of u) used[id] ||= today();
+  store('posts-used', used);
+  setQueue([...queue, ...q.filter(id => !queue.includes(id))].filter(id => !u.includes(id)));
+  f.forEach(id => favs.add(id));
+  store('posts-fav', [...favs]);
+  history.replaceState(null, '', location.pathname);
+  S.stale = true;
+  toast(`Brought over ${u.length} used and ${q.length} queued`);
+}
 
 /* Same count as X: links are 23, most Latin text is 1, the rest (such as the euro sign) is 2. */
 function xLength(text) {
@@ -52,492 +85,665 @@ function markdown(text) {
     : `<p>${inline(b)}</p>`).join('');
 }
 
-/* ---------- files, encrypted or not ---------- */
-const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-async function get(path, fresh) {
-  const r = await fetch(path, fresh ? {cache: 'no-cache'} : {});
-  if (!r.ok) throw new Error(`${path}: ${r.status}`);
-  return r;
-}
-async function openBlob(file) {
-  const r = await get(file.path);
-  if (!file.key) return new Blob([await r.arrayBuffer()], {type: file.type});
-  const k = await crypto.subtle.importKey('raw', bytes(file.key), 'AES-GCM', false, ['decrypt']);
-  return new Blob([await crypto.subtle.decrypt({name: 'AES-GCM', iv: bytes(file.iv)}, k, await r.arrayBuffer())], {type: file.type});
-}
-const thumbs = new Map();
-const thumb = p => thumbs.get(p.thumb.path) || thumbs.set(p.thumb.path, load(p, 'thumb').then(URL.createObjectURL)
-  .catch(e => { thumbs.delete(p.thumb.path); throw e; })).get(p.thumb.path);
-
+/* ---------- pictures ---------- */
 /* An open page can be older than the site. When a file is gone, get the new list and use that. */
-async function load(p, kind) {
-  try { return await openBlob(p[kind]); }
+async function load(p, what) {
+  try { return await openBlob(p[what]); }
   catch {
     await refresh();
-    return openBlob((findItem(p.id) || p)[kind]);
+    return openBlob((findItem(p.id) || p)[what]);
   }
 }
-let stamp, refreshing;
-async function fetchLibrary() {        // null when nothing changed since last time
-  const text = await (await get('library.json', true)).text();
-  if (text === stamp) return null;
-  const data = locked ? await openLibrary(JSON.parse(text)) : JSON.parse(text);
-  stamp = text;
-  return data;
+const thumbs = new Map();              // path: address once opened, or the promise of it
+function thumb(p) {
+  const path = p.thumb.path;
+  if (!thumbs.has(path)) thumbs.set(path, load(p, 'thumb').then(b => { const u = URL.createObjectURL(b); thumbs.set(path, u); return u; })
+    .catch(e => { thumbs.delete(path); throw e; }));
+  return thumbs.get(path);
 }
-const findItem = id => [...lib.posts, ...lib.reports].find(p => p.id === id) || null;
-const refresh = () => refreshing ||= (async () => {
-  let next;
-  try { next = await fetchLibrary(); }
-  catch (e) { if (e.name === 'OperationError') location.reload(); throw e; }   // the password was changed
-  if (!next) return;
-  adopt(next);
-  shown = shown.map(p => findItem(p.id)).filter(Boolean);
-  current = current && findItem(current.id);
-  draw();
-})().finally(() => { refreshing = null; });
+const full = new Map();                // the last few full images, as {blob, url}
+function fullImage(p) {
+  const path = p.image.path, got = full.get(path) || load(p, 'image').then(blob => ({blob, url: URL.createObjectURL(blob)}))
+    .catch(e => { full.delete(path); throw e; });
+  full.delete(path); full.set(path, got);
+  if (full.size > 6) { const [old, was] = full.entries().next().value; full.delete(old); was.then(f => URL.revokeObjectURL(f.url), () => {}); }
+  return got;
+}
+const watch = view => new IntersectionObserver(list => list.forEach(async e => {
+  if (!e.isIntersecting) return;
+  e.target.watcher.unobserve(e.target);
+  const p = findItem(e.target.dataset.id);
+  try { const u = p && await thumb(p); if (u && !e.target.src) e.target.src = u; }   // the full picture may have come first
+  catch { e.target.alt = 'Image didn’t load'; e.target.src = 'data:,'; }
+}), {root: view, rootMargin: '600px'});
+const watchers = {page: watch($('page')), app: watch(null)};
+/* Every picture in the markup is <img data-id>. One opened before shows at once, the rest when they come near. */
+new MutationObserver(() => document.querySelectorAll('img[data-id]:not([src])').forEach(i => {
+  if (i.watcher) return;
+  const p = findItem(i.dataset.id), known = p && thumbs.get(p.thumb.path);
+  if (typeof known === 'string') { i.src = known; return; }
+  i.watcher = i.closest('#page') ? watchers.page : watchers.app;
+  i.watcher.observe(i);
+})).observe(document.body, {childList: true, subtree: true});
+async function sharpen(box, p) {       // the small picture first, then the full one in its place
+  try {
+    const {url} = await fullImage(p), i = new Image();
+    i.src = url;
+    await i.decode();
+    const img = box.querySelector('.frame1 img');
+    if (img?.dataset.id === p.id) img.src = url;
+  } catch { toast('The full image didn’t load'); }
+}
 
-/* ---------- lock ---------- */
-function keyShelf(action) {            // remembers the opened key on this device; it can't be exported
-  return new Promise((done, fail) => {
-    const open = indexedDB.open('posts-library', 1);
-    open.onupgradeneeded = () => open.result.createObjectStore('keys');
-    open.onerror = () => fail(open.error);
-    open.onsuccess = () => {
-      const tx = open.result.transaction('keys', 'readwrite'), r = action(tx.objectStore('keys'));
-      tx.oncomplete = () => { open.result.close(); done(r.result); };
-      tx.onerror = () => fail(tx.error);
-    };
+/* ---------- icons and moving parts ---------- */
+const P = {copy: '<rect x="7" y="7" width="10" height="10" rx="2.6"/><path d="M13 7V5.4A2.4 2.4 0 0 0 10.6 3H5.4A2.4 2.4 0 0 0 3 5.4v5.2A2.4 2.4 0 0 0 5.4 13H7"/>', check: '<path d="m4 10.5 4 4 8-9"/>',
+  heart: '<path d="M10 16.6S3 12.7 3 7.8A3.7 3.7 0 0 1 10 6a3.7 3.7 0 0 1 7 1.8c0 4.9-7 8.8-7 8.8Z"/>', list: '<path d="M7.5 5H17M7.5 10H17M7.5 15H17M3.4 5h.1M3.4 10h.1M3.4 15h.1"/>', plus: '<path d="M10 4v12M4 10h12"/>', back: '<path d="m12 4-6 6 6 6"/>', next: '<path d="m8 4 6 6-6 6"/>',
+  dots: '<path d="M4.5 10h.1M10 10h.1M15.5 10h.1" stroke-width="3"/>', lock: '<rect x="4" y="9" width="12" height="8" rx="2.4"/><path d="M6.8 9V6.6a3.2 3.2 0 0 1 6.4 0V9"/>', filter: '<path d="M3 6h14M6 10h8M8.6 14h2.8"/>', down: '<path d="M10 3v9m-4-3.6 4 4 4-4M4 16.5h12"/>', x: '<path d="m5 5 10 10M15 5 5 15"/>', grip: '<path d="M4 7.5h12M4 12.5h12"/>',
+  search: '<circle cx="8.8" cy="8.8" r="5.3"/><path d="m12.8 12.8 4.2 4.2"/>', out: '<path d="M7 5h8v8M15 5 5 15"/>', send: '<path d="M4 7h10l-3-3M16 13H6l3 3"/>', up: '<path d="M10 16V5m-4.5 4.5L10 5l4.5 4.5M4 2.5h12"/>', ring: '<circle cx="10" cy="10" r="6.6"/>'};
+const svg = n => `<svg viewBox="0 0 20 20" aria-hidden="true">${P[n]}</svg>`;
+const swap = (a, b) => `<span class="swap">${svg(a)}${svg(b)}</span>`;
+const say = (a, b) => `<span class="say"><span>${a}</span><span>${b}</span></span>`;
+const spin = '<svg class="spin" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="m6.4 10.3 2.5 2.5 4.8-5.4"/></svg>';
+
+/* rolling numbers: every digit is a strip of 0 to 9 that slides */
+const strip = '<b>0</b><b>1</b><b>2</b><b>3</b><b>4</b><b>5</b><b>6</b><b>7</b><b>8</b><b>9</b>';
+const digits = n => [...String(n)].map(d => `<span style="transform:translateY(-${d}em)">${strip}</span>`).join('');
+const roll = (name, n) => `<span class="roll" role="img" data-n="${name}" data-v="${n}" aria-label="${n}">${digits(n)}</span>`;
+function setRoll(name, n) {
+  document.querySelectorAll(`[data-n="${name}"]`).forEach(el => {
+    if (el.dataset.v === String(n)) return;
+    if (el.dataset.v.length !== String(n).length) el.innerHTML = digits(n);
+    else [...String(n)].forEach((d, i) => { el.children[i].style.transform = `translateY(-${d}em)`; });
+    el.dataset.v = n; el.setAttribute('aria-label', n);
   });
 }
-async function keyFromPassword(password, lock) {
-  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(password.normalize('NFKC')), 'PBKDF2', false, ['deriveKey']);
-  const wrap = await crypto.subtle.deriveKey({name: 'PBKDF2', hash: 'SHA-256', salt: bytes(lock.salt), iterations: lock.rounds},
-    base, {name: 'AES-GCM', length: 256}, false, ['decrypt']);
-  const raw = await crypto.subtle.decrypt({name: 'AES-GCM', iv: bytes(lock.iv)}, wrap, bytes(lock.private));
-  return crypto.subtle.importKey('pkcs8', raw, {name: 'RSA-OAEP', hash: 'SHA-256'}, false, ['decrypt']);
+/* letters scramble, then settle one by one */
+function decode(el) {
+  if (!el || calm) return;
+  const text = el.textContent, pool = 'abcdefghikmnopqrstuvxyz0123456789'; let f = 0;
+  el.setAttribute('aria-label', text);
+  const tick = setInterval(() => {
+    const done = Math.floor(f++ / 2.2);
+    el.textContent = [...text].map((c, i) => i < done || c === ' ' ? c : pool[Math.random() * pool.length | 0]).join('');
+    if (done >= text.length) { clearInterval(tick); el.textContent = text; }
+  }, 34);
 }
-async function openLibrary(box) {
-  const raw = await crypto.subtle.decrypt({name: 'RSA-OAEP'}, key, bytes(box.key));
-  const k = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
-  return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name: 'AES-GCM', iv: bytes(box.iv)}, k, bytes(box.data))));
+/* one element grows into another: from is on screen now, to() finds it after the change */
+function vt(change, from, to) {
+  if (!document.startViewTransition || calm) { change(); return; }
+  document.querySelectorAll('[style*="view-transition"]').forEach(e => { e.style.viewTransitionName = ''; });
+  if (from) from.style.viewTransitionName = 'hero';
+  const t = document.startViewTransition(() => { if (from) from.style.viewTransitionName = ''; change(); const el = to && to(); if (el) el.style.viewTransitionName = 'hero'; });
+  t.ready.catch(() => {});
+  t.finished.finally(() => document.querySelectorAll('[style*="view-transition"]').forEach(e => { e.style.viewTransitionName = ''; }));
 }
-async function startLocked() {
-  try {
-    key = await keyShelf(s => s.get('key'));
-    if (key) { return start(await fetchLibrary()); }
-  } catch { key = null; }
-  $('lock').hidden = false;
-  $('unlock').onsubmit = async e => {
-    e.preventDefault();
-    const button = e.target.querySelector('button');
-    button.disabled = true;
-    $('lock-say').textContent = 'Opening…';
-    try {
-      const lock = await (await get('lock.json', true)).json();
-      try { key = await keyFromPassword($('lock-pass').value.trim(), lock); }
-      catch { $('lock-say').textContent = 'That password didn’t work. Try again.'; $('lock-pass').select(); return; }
-      const data = await fetchLibrary();
-      if ($('lock-keep').checked) await keyShelf(s => s.put(key, 'key')).catch(() => {});
-      $('lock-pass').value = '';
-      $('lock').hidden = true;
-      start(data);
-    } catch { $('lock-say').textContent = 'Couldn’t load the library. Check your connection and try again.'; }
-    finally { button.disabled = false; }
+/* a new colour spreads from the button */
+function wipe(change, from) {
+  if (!document.startViewTransition || calm) return change();
+  const b = from.getBoundingClientRect(), x = b.left + b.width / 2, y = b.top + b.height / 2, r = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+  root.classList.add('wipe'); const t = document.startViewTransition(change);
+  t.ready.then(() => root.animate({clipPath: [`circle(0 at ${x}px ${y}px)`, `circle(${r}px at ${x}px ${y}px)`]}, {duration: 620, easing: 'cubic-bezier(.4,0,.2,1)', pseudoElement: '::view-transition-new(root)'})).catch(() => {});
+  t.finished.finally(() => root.classList.remove('wipe'));
+}
+
+/* ---------- pieces ---------- */
+const shot = (p, big) => `<span class="shot ${usedOn(p) ? 'used' : ''}" data-p="${p.id}"><img data-id="${p.id}" alt="${big ? esc(p.title) : ''}"><span class="tag">Used</span></span>`;
+const at = i => `background-position:${(i * 37 + 12) % 100}% ${(i * 53 + 20) % 100}%`;
+const tile = (p, i) => `<button class="tile" style="--i:${i}" data-open="${p.id}">${shot(p)}<strong>${esc(p.title)}</strong></button>`;
+const poster = (r, i, tag = 'button') => `<${tag} class="poster" style="--i:${i};${at(i)}" ${tag === 'button' ? `data-open="${r.id}"` : ''}><h3>${esc(r.title)}</h3><small>${r.words.toLocaleString('en-GB')} words, ${r.exhibits} charts and tables</small></${tag}>`;
+const tabs = (name, items, now) => `<div class="tabs" role="group" data-tabs="${name}"><i class="still"></i>${Object.entries(items).map(([k, n]) => `<button data-tab="${k}" aria-pressed="${k === now}">${esc(n)}</button>`).join('')}</div>`;
+const icon = (act, name, label) => `<button class="ic" data-act="${act}" data-tip="${label}" aria-label="${label}">${svg(name)}</button>`;
+const queueBtn = () => `<button class="ic count" data-act="queue" data-tip="Queue" aria-label="Open the queue">${svg('list')}<span class="badge">${roll('queue', queue.length)}</span></button>`;
+const designBtn = () => '<button class="look" data-act="design" aria-haspopup="true"><i></i><span>Design</span></button>';
+const homeBar = first => `<div class="bar">${first || ''}<span class="sp"></span>${icon('search', 'search', 'Search')}${queueBtn()}${designBtn()}</div>`;
+const copyBtn = (what, id, label, hit) => `<button class="btn ${hit ? 'hit' : ''}" data-copy="${what}" data-id="${id}">${swap('copy', 'check')}${say(label, 'Copied')}</button>`;
+const saveBtn = id => `<button class="btn saver" data-save-image="${id}">${spin}<span class="dl">${svg('down')}</span><span>Save image</span></button>`;
+const openX = `<a class="btn" href="https://x.com/compose/post" target="_blank" rel="noopener noreferrer">${svg('out')}Open X</a>`;
+const heart = id => `<button class="ic heart" data-fav="${id}" aria-pressed="${favs.has(id)}" data-tip="Favourite" aria-label="Favourite">${svg('heart')}</button>`;
+const add = id => `<button class="ic ${queue.includes(id) ? 'ok' : ''}" data-add="${id}" data-tip="Queue it" aria-label="Add to the queue, or take it off">${swap('plus', 'check')}</button>`;
+const showing = p => S.show === 'all' || (S.show === 'fav' ? favs.has(p.id) : !!usedOn(p) === (S.show === 'used'));
+const chosen = () => lib.posts.filter(p => (S.set === 'all' || p.set === S.set) && (S.topic === 'all' || p.topics.includes(S.topic)) && showing(p));
+const setNames = () => Object.fromEntries(lib.sets.map(s => [s.id, s.name])), allSets = () => ({all: 'All', ...setNames()});
+const nothing = () => `<p class="none">${{todo: 'Nothing left to post here.', used: 'Nothing used here yet. Posts you mark as used show up in this list.', fav: 'No favourites here yet. Tap the heart on a post to keep it.', all: 'No posts match.'}[S.show]}</p>`;
+const tiles = list => `<div class="grid stagger" data-list>${list.map(tile).join('') || nothing()}</div>`;
+const posters = () => `<div class="grid posters stagger" data-list>${lib.reports.map((r, i) => poster(r, i)).join('')}</div>`;
+
+/* ---------- the queue ---------- */
+const row = id => { const p = post(id); return `<li class="row ${S.sel === id ? 'sel' : ''}" data-row="${id}"><div class="under"><button data-use="${id}">${svg('check')}Used</button><button data-drop="${id}">${svg('x')}Remove</button></div>
+  <div class="face"><button class="open" data-open="${id}">${shot(p)}<strong>${esc(p.title)}</strong></button><button class="ic" data-more="${id}" aria-label="More">${svg('dots')}</button><span class="grip" aria-hidden="true">${svg('grip')}</span></div></li>`; };
+const queueList = () => queue.length ? `<ul class="rows" data-list>${queue.map(row).join('')}</ul><button class="btn hold" data-act="clear"><span>Hold to clear the queue</span>${svg('check')}</button>`
+  : '<p class="none">Nothing queued. Tap the plus on a post to line it up.</p>';
+const nextCard = () => {
+  const p = post(queue[0]);
+  if (!p) return `<div class="idle"><h2>Nothing queued</h2><p>Line up a few posts, then work through them here.</p>${lib.posts.some(x => !usedOn(x)) ? '<button class="btn hit" data-act="fill">Line up the next five</button>' : ''}</div>`;
+  return `<div class="in"><button data-open="${p.id}" aria-label="Open the post">${shot(p)}</button><div><h2>${esc(p.title)}</h2><p>${esc(setNames()[p.set])}</p></div></div>
+    <div class="steps">${copyBtn('text', p.id, 'Copy post')}${saveBtn(p.id)}${openX}${copyBtn('reply', p.id, 'First reply')}</div><button class="btn hit" data-act="posted">${svg('check')}Posted, next one</button>`;
+};
+function drawQueue() {
+  document.querySelectorAll('[data-queue]').forEach(e => { e.innerHTML = queueList(); });
+  if ($('next')) { $('next').innerHTML = nextCard(); $('upnext').hidden = !queue.length; }
+  setRoll('queue', queue.length);
+  if (queue[0] && design.v === 'queue') fullImage(post(queue[0])).catch(() => {});     // ready to save when it's tapped
+}
+function fill() {                      // the next in the suggested order, one set after the other
+  const lines = lib.sets.map(s => lib.posts.filter(p => p.set === s.id && !usedOn(p) && !queue.includes(p.id))), list = [];
+  for (let i = 0; list.length < 5 && lines.some(l => l[i]); i++) for (const l of lines) if (l[i] && list.length < 5) list.push(l[i].id);
+  setQueue([...queue, ...list]);
+  drawQueue(); syncAdd(); pulse();
+}
+const syncAdd = () => document.querySelectorAll('[data-add]').forEach(b => b.classList.toggle('ok', queue.includes(b.dataset.add)));
+const pulse = () => document.querySelectorAll('.badge').forEach(b => { b.classList.remove('pulse'); b.offsetWidth; b.classList.add('pulse'); });
+function enqueue(id) {
+  const has = queue.includes(id);
+  setQueue(has ? queue.filter(x => x !== id) : [...queue, id]);
+  drawQueue(); syncAdd(); pulse();
+  if (has) toast('Taken off the queue');
+}
+function drop(id, use) {
+  const old = [...queue], was = used[id], rows = document.querySelectorAll(`[data-row="${id}"]`);
+  if (use) mark(id, today());
+  setQueue(queue.filter(x => x !== id));
+  setRoll('queue', queue.length); syncAdd();
+  let n = 0;
+  rows.forEach(r => {
+    if (calm || !r.offsetHeight) return;
+    n++; r.style.pointerEvents = 'none';
+    r.animate([{opacity: 1}, {opacity: 0}], {duration: 180, fill: 'forwards'}).finished
+      .then(() => r.animate([{height: r.offsetHeight + 'px', marginBottom: '8px'}, {height: 0, marginBottom: 0}], {duration: 240, easing: 'cubic-bezier(.3,0,.1,1)', fill: 'forwards'}).finished).then(drawQueue);
+  });
+  if (!n) drawQueue();
+  toast(use ? 'Marked as used' : 'Removed', () => { setQueue(old); if (use) mark(id, was === undefined ? '' : was); drawQueue(); syncAdd(); });
+}
+
+/* ---------- the four layouts ---------- */
+const reel = () => S.tab === 'reports' ? lib.reports : chosen();
+const V = {
+  gallery: () => `<div class="v-gallery"><section class="hero">${homeBar()}<h1>${KINDS[S.tab]}</h1><p>${ABOUT[S.tab]}</p></section>
+    <div class="tools">${tabs('tab', KINDS, S.tab)}<button class="btn" data-act="filter" ${S.tab === 'reports' ? 'hidden' : ''}>${svg('filter')}Filter</button></div><div id="main">${S.tab === 'reports' ? posters() : tiles(chosen())}</div></div>`,
+  stack: () => `<div class="v-stack">${homeBar()}<h1>Library</h1><div class="pile stagger">${[...lib.sets, {id: 'reports', name: 'Reports'}].map((s, i) => {
+    const isR = s.id === 'reports', l = isR ? lib.reports : lib.posts.filter(p => p.set === s.id);
+    return `<button class="leaf" style="--i:${i};${at(i)}" data-set="set-${s.id}"><h2>${esc(s.name)}</h2><p>${isR ? `${l.length} articles` : `${roll('left-' + s.id, left(s.id))} of ${l.length} to post`}</p><span class="fan">${l.slice(0, 3).map(x => `<img data-id="${x.id}" alt="">`).join('')}</span></button>`; }).join('')}</div></div>`,
+  spot: () => { const l = reel(); return `<div class="v-spot"><div class="hero"></div>${homeBar(tabs('tab', KINDS, S.tab))}
+    ${S.tab === 'posts' ? `<div class="mid">${tabs('set', allSets(), S.set)}</div>` : ''}<div class="reel" tabindex="0" aria-label="Swipe through" data-list>${l.map((x, i) => `<button data-open="${x.id}">${S.tab === 'posts' ? shot(x) : poster(x, i, 'span')}</button>`).join('')}</div><div class="now" id="now"></div></div>`; },
+  queue: () => `<div class="v-queue"><div class="side">${homeBar('<h1>Queue</h1>')}<section class="next hero" id="next">${nextCard()}</section>
+    <section class="list" id="upnext" ${queue.length ? '' : 'hidden'}><h2>Up next <span>${roll('queue', queue.length)}</span></h2><div data-queue>${queueList()}</div></section>
+    <section class="list"><h2>Add more</h2><div class="picks">${tabs('tab', KINDS, S.tab)}<div id="pickset">${pickSet()}</div></div><div id="main">${pickList()}</div></section></div>
+    <aside class="pane"><div class="frame" id="pane"></div></aside></div>`
+};
+const pickSet = () => S.tab === 'posts' ? tabs('set', allSets(), S.set) : '';
+const pickList = () => S.tab === 'reports' ? `<ul data-list>${lib.reports.map((r, i) => `<li class="row"><div class="face"><button class="open" data-open="${r.id}"><span class="shot poster" style="${at(i)}"></span><strong>${esc(r.title)}</strong></button></div></li>`).join('')}</ul>`
+  : `<ul data-list>${chosen().map(p => `<li class="row"><div class="face"><button class="open" data-open="${p.id}">${shot(p)}<strong>${esc(p.title)}</strong></button>${add(p.id)}</div></li>`).join('')}</ul>${chosen().length ? '' : nothing()}`;
+const wide = () => design.v === 'queue' && matchMedia('(min-width:960px)').matches;
+
+function draw(hello) {
+  paint();
+  S.stale = false;
+  $('app').innerHTML = V[design.v]();
+  if (!hello) $('app').querySelectorAll('.stagger').forEach(e => e.classList.remove('stagger'));
+  glide(true);
+  if (design.v === 'spot') startReel();
+  if (design.v === 'queue') { S.sel = post(S.sel) ? S.sel : queue[0] || lib.posts[0].id; drawPane(); drawQueue(); }
+  if (hello) decode($('app').querySelector('h1:not(#spott)'));
+}
+function drawMain(hello) {
+  const m = $('main');
+  if (!m) return draw();
+  if (design.v === 'queue') { $('pickset').innerHTML = pickSet(); glide(true); }
+  m.innerHTML = design.v === 'queue' ? pickList() : S.tab === 'reports' ? posters() : tiles(chosen());
+  if (!hello) m.querySelectorAll('.stagger').forEach(e => e.classList.remove('stagger'));
+}
+function glide(still) {                // the highlight slides to the pressed tab
+  document.querySelectorAll('.tabs').forEach(t => {
+    const b = t.querySelector('[aria-pressed=true]'), i = t.querySelector('i');
+    if (!b) return;
+    if (still || !t.dataset.set) i.classList.add('still');
+    i.dataset.dir = b.offsetLeft >= parseFloat(i.style.left || 0) ? 'right' : 'left'; i.style.left = b.offsetLeft + 'px'; i.style.right = t.scrollWidth - b.offsetLeft - b.offsetWidth + 'px';
+    if (t.scrollWidth > t.clientWidth + 2) { i.style.right = 'auto'; i.style.width = b.offsetWidth + 'px'; t.scrollTo({left: b.offsetLeft - t.clientWidth / 2 + b.offsetWidth / 2, behavior: still ? 'auto' : 'smooth'}); }
+    else i.style.width = '';
+    t.dataset.set = 1; requestAnimationFrame(() => requestAnimationFrame(() => i.classList.remove('still')));
+  });
+}
+
+/* carousel: the middle card is the biggest */
+let measure = () => {};
+function startReel() {
+  const r = document.querySelector('.reel'), l = [...r.children], items = reel(); let now = -1, wait = 0, mids = [], w = 1;
+  S.spot = Math.max(0, Math.min(l.length - 1, S.spot));
+  const tell = i => {
+    if (i === now) return;
+    now = S.spot = i;
+    const x = items[i], n = String(i + 1).padStart(2, '0');
+    if (!$('spotn')) $('now').innerHTML = `<h1 id="spott"></h1><p id="spotn">${roll('spot', n)} of ${l.length}</p><div class="do"></div>`;
+    $('spott').textContent = x.title; setRoll('spot', n);
+    $('now').querySelector('.do').innerHTML = S.tab === 'posts' ? heart(x.id) + copyBtn('text', x.id, 'Copy post', true) + add(x.id) : `<button class="btn hit" data-open="${x.id}">Read it</button>`;
   };
+  const step = () => {
+    wait = 0;
+    const mid = r.scrollLeft + r.clientWidth / 2; let best = 0, near = 1e9;
+    l.forEach((c, i) => {
+      const d = (mids[i] - mid) / w, a = Math.min(Math.abs(d), 2);
+      if (Math.abs(d) < near) { near = Math.abs(d); best = i; }
+      if (a === 2 && c.far) return;    // off screen already
+      c.far = a === 2;
+      c.style.transform = calm ? '' : `translateX(${-Math.max(-2, Math.min(2, d)) * 5}%) scale(${1 - Math.min(a, 1.3) * .17}) rotate(${Math.max(-1, Math.min(1, d)) * 2.2}deg)`;
+      c.style.zIndex = 9 - Math.round(a * 3);
+    });
+    tell(best);
+  };
+  measure = () => { if (!l.length || !r.isConnected) return; w = l[0].offsetWidth; mids = l.map(c => c.offsetLeft + w / 2); l.forEach(c => { c.far = false; }); step(); };
+  r.onscroll = () => { wait = wait || requestAnimationFrame(step); };
+  r.onkeydown = e => { const k = {ArrowLeft: -1, ArrowRight: 1}[e.key]; if (k) { e.preventDefault(); l[Math.max(0, Math.min(l.length - 1, S.spot + k))].scrollIntoView({inline: 'center', block: 'nearest', behavior: 'smooth'}); } };
+  if (!l.length) { $('now').innerHTML = `<h1>${{todo: 'All posted', used: 'Nothing used yet', fav: 'No favourites yet', all: 'Nothing here'}[S.show]}</h1>`; return; }
+  r.scrollLeft = l[S.spot].offsetLeft + l[S.spot].offsetWidth / 2 - r.clientWidth / 2;
+  measure();
 }
 
-/* ---------- used marks ---------- */
-const usedOn = p => used[p.id] !== undefined ? used[p.id] : p.posted || '';   // a date, or '' when not used
-function mark(p, on) {
-  used[p.id] = on ? today() : '';
-  store('posts-used', used);
-  draw();
+/* ---------- pages that open from a card ---------- */
+let shown = '', seq = [];              // the open page, and the list its arrows walk through
+const spots = {};                      // how far each page was scrolled, for coming back
+const arrows = id => { const i = seq.indexOf(id); return [[-1, 'back', 'Previous'], [1, 'next', 'Next']].map(([d, n, label]) =>
+  `<button class="ic" data-step="${d}" data-tip="${label}" aria-label="${label}" ${seq[i + d] ? '' : 'disabled'}>${svg(n)}</button>`).join(''); };
+const topBar = (mid = '') => `<div class="bar">${`<button class="ic" data-act="back" data-tip="Back" aria-label="Back">${svg('x')}</button>`}<span class="sp"></span>${mid}</div>`;
+const postBody = p => { const n = xLength(p.text); return `<div class="post"><button class="frame1" data-zoom="${p.id}" style="${at(p.order)}" aria-label="See the image full size">${shot(p, true)}</button><div><h1>${esc(p.title)}</h1>
+  <p class="meta">${esc([`No. ${p.order} in ${setNames()[p.set]}`, ...p.topics.filter(t => t !== setNames()[p.set])].join(', '))}. <span data-when="${p.id}">${when(p)}</span></p>
+  <div class="acts">${copyBtn('text', p.id, 'Copy post', true)}${saveBtn(p.id)}${openX}<button class="btn" data-copy-image="${p.id}">${swap('copy', 'check')}${say('Copy image', 'Copied')}</button>
+    <button class="btn ${usedOn(p) ? 'ok' : ''}" data-mark="${p.id}">${swap('ring', 'check')}${say('Mark used', 'Used')}</button><span class="pair">${heart(p.id)}${add(p.id)}</span></div>
+  <section class="text"><h2>Post <small class="${n > 280 ? 'over' : ''}">${n} of 280</small></h2><p>${withLinks(p.text)}</p></section>
+  <section class="text"><h2>First reply <button class="ic" data-copy="reply" data-id="${p.id}" data-tip="Copy" aria-label="Copy the first reply">${swap('copy', 'check')}</button></h2><p>${withLinks(p.reply)}</p></section>
+  <section class="notes"><h2>What this makes public</h2><p>${esc(p.public)}</p>${p.weak ? `<h2>Weak spots</h2>${p.weak.split('\n\n').map(w => `<p>${esc(w)}</p>`).join('')}` : ''}</section></div></div>`; };
+const setList = id => tiles(lib.posts.filter(p => p.set === id && showing(p)));
+const page = {
+  post: p => topBar(arrows(p.id) + queueBtn()) + postBody(p),
+  report: r => `${topBar(`${arrows(r.id)}<button class="btn" id="open-move" type="button">Move to Substack</button>`)}<section class="cover hero"><h1>${esc(r.title)}</h1><p>${esc(r.deck)}</p></section><div class="desk" id="desk"><p class="none">Opening…</p></div>`,
+  set: s => { const isR = s === 'reports', set = lib.sets.find(x => x.id === s); return `<div class="setpage">${topBar(isR ? '' : queueBtn())}<section class="cover hero"><h1>${isR ? 'Reports' : esc(set.name)}</h1></section>
+    ${isR ? posters() : `<div class="tools">${tabs('show', SHOW, S.show)}</div>${set.notes ? `<details><summary>Notes on this set</summary><div class="md">${markdown(set.notes)}</div></details>` : ''}<div id="setlist" data-of="${s}">${setList(s)}</div>`}</div>`; },
+  search: () => `${topBar()}<div class="find"><label>${svg('search')}<input id="q" type="search" placeholder="Search posts and reports" aria-label="Search posts and reports" autocomplete="off" enterkeyhint="search" value="${esc(S.q || '')}"></label></div><div id="hits">${hits()}</div>`
+};
+function hits() {
+  const words = (S.q || '').toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return '<p class="none">Try a company, a chip or a year. Used posts are searched too.</p>';
+  const match = x => words.every(w => x.find.includes(w)), posts = lib.posts.filter(match), reports = lib.reports.filter(match);
+  return `${reports.length ? `<div class="grid posters" data-list>${reports.map((r, i) => poster(r, i)).join('')}</div>` : ''}${posts.length ? `<div class="grid" data-list>${posts.map(tile).join('')}</div>` : ''}` || '<p class="none">Nothing has all of those words. Try fewer.</p>';
 }
-function takeMarks() {                 // #marks-… carries marks over from another device
-  const m = location.hash.match(/^#marks-([\w.-]+)$/);
-  if (!m || locked && !lib) return;
-  const ids = m[1].split('.').filter(id => lib.posts.some(p => p.id === id));
-  for (const id of ids) used[id] ||= today();
-  store('posts-used', used);
-  history.replaceState(null, '', location.pathname);
-  toast(`${ids.length} used posts added`);
+function route() {
+  const h = location.hash.slice(1), set = h === 'reports' ? 'set-reports' : h;
+  return findItem(h) || h === 'search' || set === 'set-reports' || lib.sets.some(s => 'set-' + s.id === set) ? set : '';
+}
+const kind = id => post(id) ? 'post' : report(id) ? 'report' : id === 'search' ? 'search' : 'set';
+function render(id, back) {
+  const el = $('page'), k = id && kind(id);
+  if (shown) spots[shown] = el.scrollTop;
+  shown = id;
+  dropSheet(); closeDialog(); closeMenu(); closeZoom();
+  el.style.transform = el.style.borderRadius = '';
+  el.hidden = !id; document.body.style.overflow = id ? 'hidden' : ''; $('app').inert = !!id;
+  if (!id) { el.innerHTML = ''; if (S.stale) { S.stale = false; design.v === 'spot' ? draw() : design.v !== 'stack' && drawMain(); } return; }
+  if ((k === 'post' || k === 'report') && !seq.includes(id)) seq = (k === 'post' ? lib.posts.filter(p => p.set === post(id).set) : lib.reports).map(x => x.id);
+  el.dataset.kind = k;
+  el.innerHTML = page[k](k === 'set' ? id.slice(4) : findItem(id));
+  if (back) el.querySelectorAll('.stagger').forEach(e => e.classList.remove('stagger'));
+  glide(true);
+  el.scrollTop = back && spots[id] || 0;
+  if (k === 'post') sharpen(el, post(id));
+  if (k === 'report') drawReport(report(id)).then(() => { if (back && shown === id) el.scrollTop = spots[id] || 0; });
+  if (k !== 'search') el.focus({preventScroll: true});
 }
 
-/* ---------- library ---------- */
-const inState = p => view.state === 'all' || !!usedOn(p) === (view.state === 'used');
-const inWords = p => view.q.toLowerCase().split(/\s+/).every(w => p.find.includes(w));
-const inTopic = p => !view.topic || p.topics.includes(view.topic);
-const inSet = p => !view.set || p.set === view.set;
-const button = (on, value, html) => `<button type="button" data-v="${esc(value)}" aria-pressed="${on}">${html}</button>`;
-
-function drawLibrary() {
-  const {posts, sets} = lib;
-  $('sets').innerHTML = [{id: '', name: 'All posts'}, ...sets].map(s => {
-    const all = posts.filter(p => !s.id || p.set === s.id), left = all.filter(p => !usedOn(p)).length;
-    return button(view.set === s.id, s.id, `<b>${esc(s.name)}</b><span>${left === all.length ? all.length : `${left} of ${all.length} left`}</span>`);
-  }).join('');
-  const scope = posts.filter(p => inSet(p) && inWords(p));
-  $('state').innerHTML = [['todo', 'To post'], ['used', 'Used'], ['all', 'All']].map(([v, n]) =>
-    button(view.state === v, v, n)).join('');
-  const topics = lib.topics.filter(t => t === view.topic || scope.some(p => p.topics.includes(t)));
-  $('topics').innerHTML = topics.map(t => button(view.topic === t, t, esc(t))).join('');
-
-  const hits = scope.filter(p => inTopic(p) && inState(p));
-  shown = sets.flatMap(s => hits.filter(p => p.set === s.id));
-  $('grid').innerHTML = sets.map(s => {
-    const list = hits.filter(p => p.set === s.id);
-    return !list.length ? '' : `<section><h2>${esc(s.name)}<small>${list.length}</small></h2>
-      ${view.set && s.notes ? `<details><summary>Notes on this set</summary><div class="md">${markdown(s.notes)}</div></details>` : ''}
-      <ul class="cards">${list.map(card).join('')}</ul></section>`;
-  }).join('') || nothing(scope);
-  document.querySelectorAll('.shot img').forEach(i => watcher.observe(i));
-  $('foot').innerHTML = `<span>${posts.length} posts. Numbers show the suggested order in each set. Used marks stay on this device.</span>
-    <button class="quiet" id="carry" type="button">Copy marks for another device</button>`;
-}
-function nothing(scope) {
-  const other = scope.filter(inTopic).length;
-  return `<div class="empty"><h2>${view.state === 'used' && !view.q ? 'Nothing used yet' : 'No posts here'}</h2>
-    <p>${view.state === 'used' && !view.q ? 'Posts you mark as used move here.' : other ? `${other} under another tab.` : 'Try another word or topic.'}</p>
-    ${other || view.q || view.topic ? '<button class="quiet" id="reset" type="button">Show all posts</button>' : ''}</div>`;
-}
-const card = p => `<li class="${usedOn(p) ? 'done' : ''}"><a href="#${p.id}"><span class="shot"><img alt="" data-id="${p.id}">${
-  usedOn(p) ? '<span class="tick">Used</span>' : ''}</span><strong>${esc(p.title)}</strong><em>No. ${p.order}</em></a></li>`;
-const watcher = new IntersectionObserver(list => list.forEach(async e => {
-  if (!e.isIntersecting) return;
-  watcher.unobserve(e.target);
-  const p = findItem(e.target.dataset.id);
-  try { e.target.src = await thumb(p); await e.target.decode(); e.target.classList.add('on'); }
-  catch { e.target.alt = 'Image didn’t load'; e.target.classList.add('on'); }
-}), {rootMargin: '600px'});
-
-/* ---------- one post ---------- */
-async function copy(text, said) {
-  try { await navigator.clipboard.writeText(text); toast(said); }
-  catch { toast('Couldn’t copy. Select the text instead.'); }
-}
-async function save(name, blob, what) {
-  const file = new File([blob], name, {type: blob.type});
-  try {
-    if (touch && navigator.canShare?.({files: [file]})) { await navigator.share({files: [file]}); return; }
-  } catch (e) { if (e.name !== 'AbortError') toast(what + ' wasn’t saved'); return; }
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-  toast(what + ' saved');
-}
-function drawPost(p) {
-  const list = shown.includes(p) ? shown : lib.posts.filter(q => q.set === p.set);
-  const i = list.indexOf(p), set = lib.sets.find(s => s.id === p.set), date = usedOn(p);
-  const nav = (q, label, d) => `<a class="nav" aria-label="${label}" ${q ? `href="#${q.id}"` : 'aria-disabled="true"'}><svg viewBox="0 0 20 20"><path d="${d}"/></svg></a>`;
-  const box = (id, name, text, count) => `<section class="box"><div><h2>${name}${count}</h2><button class="primary" type="button" id="${id}">Copy</button></div><p class="words">${withLinks(text)}</p></section>`;
-  const n = xLength(p.text);
-  $('post').innerHTML = `
-    <div class="bar"><a class="back" href="#library">Posts</a><span>${i + 1} of ${list.length}</span>
-      ${nav(list[i - 1], 'Previous post', 'm12.5 4-6 6 6 6')}${nav(list[i + 1], 'Next post', 'm7.5 4 6 6-6 6')}</div>
-    <div class="sheet">
-      <button class="big" id="big" type="button" aria-label="See the image full size"></button>
-      <div class="info">
-        <h1>${esc(p.title)}</h1>
-        <p class="tags">${esc([`No. ${p.order} in ${set.name}`, ...p.topics.filter(t => t !== set.name)].join(', '))}</p>
-        <div class="acts">
-          <button class="primary" type="button" id="save" disabled>Save image</button>
-          <button class="second" type="button" id="copy-image" disabled>Copy image</button>
-          <a class="second" href="https://x.com/compose/post" target="_blank" rel="noopener noreferrer">Open X</a>
-          <button class="second" type="button" id="use">${date ? 'Mark as not used' : 'Mark as used'}</button>
-        </div>
-        ${date ? `<p class="tags">Used${niceDate(date) ? ' on ' + niceDate(date) : ''}.</p>` : ''}
-        ${box('copy-text', 'Post', p.text, `<small class="${n > 280 ? 'over' : ''}">${n} of 280</small>`)}
-        ${box('copy-reply', 'First reply', p.reply, '')}
-        <section class="notes"><h2>What this makes public</h2><p>${esc(p.public)}</p>
-        ${p.weak ? `<h2>Weak spots</h2>${p.weak.split('\n\n').map(w => `<p>${esc(w)}</p>`).join('')}` : ''}</section>
-      </div>
-    </div>`;
-  $('copy-text').onclick = () => copy(p.text, 'Post copied');
-  $('copy-reply').onclick = () => copy(p.reply, 'First reply copied');
-  $('use').onclick = () => { mark(p, !date); toast(date ? 'Back in To post' : 'Marked as used'); };
-  showImage(p);
-}
-let full = {};
-async function showImage(p) {
-  if (full.path !== p.image.path) {
-    if (full.url) URL.revokeObjectURL(full.url);
-    full = {path: p.image.path};
-    const quick = await thumb(p).catch(() => '');
-    if (current !== p) return;
-    if (quick && !full.url) $('big').innerHTML = `<img alt="" src="${quick}">`;
-    try {
-      const blob = await load(p, 'image');
-      if (current !== p) return;
-      full = {path: p.image.path, blob, url: URL.createObjectURL(blob)};
-    } catch { full = {}; if (current === p) toast('The full image didn’t load'); return; }
+const grown = () => $('page').querySelector('.frame1 .shot,.cover');
+const source = id => [...(shown ? $('page') : $('app')).querySelectorAll(`[data-open="${id}"],[data-set="${id}"]`)].find(e => { const b = e.getBoundingClientRect(); return b.width && b.bottom > 0 && b.top < innerHeight; });
+const face = el => el && (el.querySelector('.shot') || el);
+function open(id, el) {
+  if (wide() && post(id) && !shown) {
+    S.sel = id;
+    document.querySelectorAll('.row').forEach(r => r.classList.toggle('sel', r.dataset.row === id));
+    vt(drawPane, face(el), () => $('pane').querySelector('.shot'));
+    return;
   }
-  if (!full.url) return;
-  const {blob, url} = full;
-  $('big').innerHTML = `<img alt="${esc(p.title)}" src="${url}">`;
-  $('big').onclick = () => zoom(url, p.title, $('big'));
-  $('save').disabled = $('copy-image').disabled = false;
-  $('save').onclick = () => save(p.id + '.png', blob, 'Image');
-  $('copy-image').onclick = async () => {
-    try { await navigator.clipboard.write([new ClipboardItem({'image/png': blob})]); toast('Image copied'); }
-    catch { toast('Couldn’t copy the image. Use Save image.'); }
-  };
+  history.pushState({n: (history.state?.n || 0) + 1}, '', '#' + id);
+  if (id === 'search') { render(id); $('q').focus(); return; }          // the phone keyboard opens only straight from the tap
+  vt(() => render(id), face(el), grown);
 }
+function back() {
+  if (history.state?.n) return history.back();
+  history.replaceState(null, '', '#library');
+  leave();
+}
+function leave(plain) {                // the address changed: show what it says
+  const id = route(), old = shown;
+  if (id === old) return;
+  const go = () => render(id, true);
+  if (plain) go(); else vt(go, old && grown(), () => old && face(source(old)) || (id && !old ? grown() : null));
+}
+function step(d) {
+  const id = seq[seq.indexOf(shown) + d];
+  if (!id) return;
+  history.replaceState(history.state, '', '#' + id);
+  vt(() => render(id), null, null);
+}
+addEventListener('popstate', e => { if (!lib) return; takeMarks(); leave(e.hasUAVisualTransition); if (S.stale && !shown) { S.stale = false; draw(); } });
+function drawPane() { const p = post(S.sel); if (p && $('pane')) { $('pane').innerHTML = postBody(p); $('pane').scrollTop = 0; if (wide()) sharpen($('pane'), p); } }
+/* on a phone, pull a page down from its top and it shrinks back into its card */
+{
+  const el = $('page'); let y0 = null, dy = 0, last = [], pulling = false;
+  const pull = springValue([0], ([y]) => { el.style.transform = y ? `translateY(${y * .55}px) scale(${1 - Math.min(y, 400) / 2600})` : ''; el.style.borderRadius = y > 1 ? `${Math.min(36, y / 3)}px` : ''; }, moving);
+  el.addEventListener('touchstart', e => { y0 = el.scrollTop <= 0 && e.touches.length === 1 && !e.target.closest('.move,input') ? e.touches[0].clientY : null; pulling = false; last = []; }, {passive: true});
+  el.addEventListener('touchmove', e => { if (y0 === null) return; dy = e.touches[0].clientY - y0; if (!pulling && dy < 8) { if (dy < -4) y0 = null; return; } pulling = true; if (e.cancelable) e.preventDefault(); last.push([dy, e.timeStamp]); if (last.length > 5) last.shift(); pull.set([Math.max(0, dy)]); }, {passive: false});
+  const end = () => { if (!pulling) return; pulling = false; const v = last.length > 1 ? (last.at(-1)[0] - last[0][0]) / Math.max(.008, (last.at(-1)[1] - last[0][1]) / 1000) : 0; quiet = Date.now() + 80; if (dy + v * .15 > 150) back(); else pull.to([0], [v]); };
+  el.addEventListener('touchend', end); el.addEventListener('touchcancel', end);
+}
+
+/* ---------- full size picture ---------- */
 let zoomFrom = null;
 function zoom(url, alt, from) {
   zoomFrom = from;
   $('zoom').innerHTML = `<img alt="${esc(alt)}" src="${url}"><button type="button">Close</button>`;
   $('zoom').hidden = false;
   $('zoom').scrollTo(0, 0);
-  document.body.style.overflow = 'hidden';
   $('zoom').querySelector('button').focus();
 }
-function closeZoom() { $('zoom').hidden = true; $('zoom').innerHTML = ''; document.body.style.overflow = ''; zoomFrom?.focus({preventScroll: true}); }
+function closeZoom() { if ($('zoom').hidden) return; $('zoom').hidden = true; $('zoom').innerHTML = ''; zoomFrom?.focus({preventScroll: true}); }
 $('zoom').onclick = closeZoom;
 
-/* ---------- reports ---------- */
-const thousands = n => n.toLocaleString('en-GB');
-function drawReports() {
-  $('grid').innerHTML = lib.reports.length ? `<ul class="reports">${lib.reports.map(r => `<li><a href="#${r.id}"><span class="cover"><img alt="" data-id="${r.id}"></span>
-    <span class="about"><strong>${esc(r.title)}</strong><span>${esc(r.summary)}</span>
-    <small>${esc([niceDate(r.date), r.article ? `${thousands(r.words)} words` : 'first version', r.article && `${r.exhibits} exhibits`].filter(Boolean).join(', '))}</small></span></a></li>`).join('')}</ul>`
-    : '<div class="empty"><h2>No reports yet</h2><p>They appear here when they are ready.</p></div>';
-  document.querySelectorAll('.cover img').forEach(i => watcher.observe(i));
-  $('foot').innerHTML = '<span>Drafts to read, ready to move to Substack.</span>';
+/* ---------- notices sit on top of each other ---------- */
+let toasts = [];
+function toast(text, undo) {
+  const el = document.createElement('div'); el.className = 'toast new'; el.innerHTML = `<span>${esc(text)}</span>${undo ? '<button>Undo</button>' : ''}`;
+  const pile = () => toasts.forEach((t, k) => { t.style.setProperty('--k', k); t.style.opacity = k > 2 ? 0 : ''; });
+  const bye = () => { el.classList.add('out'); toasts = toasts.filter(t => t !== el); pile(); setTimeout(() => el.remove(), 320); };
+  if (undo) el.querySelector('button').onclick = () => { undo(); bye(); };
+  const slide = springValue([0], ([x]) => { el.style.setProperty('--x', x + 'px'); }, moving); let x0 = 0;
+  bindDrag(el, {horizontal: true, start: e => { if (e.target.closest('button')) return false; x0 = e.clientX; }, move: e => slide.set([e.clientX - x0]), end: (e, {vx}) => { const x = slide.value[0]; if (Math.abs(x + vx * .15) > 110) { slide.to([x < 0 ? -460 : 460], [vx]); bye(); } else slide.to([0], [vx]); }});
+  toasts.unshift(el); $('toasts').append(el); pile(); el.offsetWidth; el.classList.remove('new'); setTimeout(bye, undo ? 5200 : 3000);
 }
-let sheet = {};
-async function drawReport(r) {
-  const file = r.article || r.html;
-  if (sheet.path === file.path) return;              // already on screen, keep the reader's place
-  dropSheet();
-  sheet = {path: file.path, urls: []};
-  const mine = sheet, i = lib.reports.indexOf(r);
-  const nav = (q, label, d) => `<a class="nav" aria-label="${label}" ${q ? `href="#${q.id}"` : 'aria-disabled="true"'}><svg viewBox="0 0 20 20"><path d="${d}"/></svg></a>`;
-  $('report').innerHTML = `<div class="bar"><a class="back" href="#reports">Reports</a>
-    ${nav(lib.reports[i - 1], 'Previous report', 'm12.5 4-6 6 6 6')}${nav(lib.reports[i + 1], 'Next report', 'm7.5 4 6 6-6 6')}
-    ${r.article ? '<button class="primary" type="button" id="open-move">Copy</button>' : ''}</div><p class="wait">Opening…</p>`;
-  try {
-    const text = await (await load(r, r.article ? 'article' : 'html')).text();
-    if (sheet !== mine) return;
-    if (r.article) showArticle(r, JSON.parse(text)); else showFrame(r, text);
-  } catch {
-    if (sheet !== mine) return;
-    sheet = {};
-    const p = $('report').querySelector('.wait');
-    if (p) p.textContent = 'The report didn’t load. Go back and try again.';
+
+/* ---------- menus grow out of the button that opened them ---------- */
+let menuFrom = null, subs = null, openSub = null;
+function popup(from, html, cls) {
+  const m = $('menu'), b = from.getBoundingClientRect(); menuFrom = from; openSub = null;
+  m.className = cls; m.innerHTML = html;
+  m.hidden = false; m.style.animation = 'none'; const w = m.offsetWidth, h = m.offsetHeight, up = b.bottom + h + 20 > innerHeight && b.top > h;
+  const x = Math.max(10, Math.min(innerWidth - w - 10, b.right - w)), y = up ? b.top - h - 8 : b.bottom + 8;
+  m.style.left = x + 'px'; m.style.top = up ? 'auto' : y + 'px'; m.style.bottom = up ? innerHeight - b.top + 8 + 'px' : 'auto'; m.style.maxHeight = up ? '' : innerHeight - y - 10 + 'px'; m.style.transformOrigin = `${b.left + b.width / 2 - x}px ${up ? '100%' : '0'}`; m.style.animation = '';
+}
+function menu(from, items) {
+  subs = items;
+  popup(from, items.map((x, i) => `<div data-item="${i}"><button ${x.sub ? 'aria-expanded="false"' : ''} class="${x.on ? 'on' : ''}">${x.icon || ''}<span>${esc(x.name)}</span>${x.sub ? svg('next') : ''}</button></div>`).join(''), 'plain');
+}
+function closeMenu() { $('menu').hidden = true; menuFrom = null; openSub = null; }
+function showSub(i) {
+  if (openSub === i) return; openSub = i; const m = $('menu'); m.querySelectorAll('.sub').forEach(s => s.remove()); m.querySelectorAll('[aria-expanded]').forEach(b => b.setAttribute('aria-expanded', 'false'));
+  const x = subs[i]; if (!x?.sub) return; const d = m.children[i]; d.firstElementChild.setAttribute('aria-expanded', 'true');
+  const s = document.createElement('div'); s.className = 'sub'; s.innerHTML = x.sub.map((y, j) => `<button data-sub="${i}-${j}" class="${y.on ? 'on' : ''}"><span>${esc(y.name)}</span></button>`).join(''); d.append(s);
+  if (innerWidth > 700 && s.getBoundingClientRect().right > innerWidth - 8) s.classList.add('left');
+}
+/* safe triangle: heading for the open submenu keeps it open, even across other items */
+let last = null, later = 0;
+$('menu').addEventListener('pointermove', e => {
+  if (e.pointerType !== 'mouse' || innerWidth <= 700 || !$('menu').classList.contains('plain')) return;
+  const item = e.target.closest('[data-item]'), here = {x: e.clientX, y: e.clientY}, s = $('menu').querySelector('.sub'); clearTimeout(later);
+  if (item && !e.target.closest('.sub') && +item.dataset.item !== openSub) {
+    const go = () => showSub(+item.dataset.item);
+    if (s && last && toward(last, here, s.getBoundingClientRect(), s.classList.contains('left'))) later = setTimeout(go, 260); else go();
+  }
+  last = here;
+});
+function toward(a, p, box, left) {
+  const ex = left ? box.right : box.left, B = {x: ex, y: box.top - 12}, C = {x: ex, y: box.bottom + 12}, A = {x: a.x + (left ? 4 : -4), y: a.y};
+  const side = (u, v) => (v.x - u.x) * (p.y - u.y) - (v.y - u.y) * (p.x - u.x), d = [side(A, B), side(B, C), side(C, A)];
+  return p.x !== a.x && (d.every(n => n >= 0) || d.every(n => n <= 0));
+}
+$('menu').addEventListener('click', e => {
+  const sub = e.target.closest('[data-sub]'), item = e.target.closest('[data-item]'), b = e.target.closest('button');
+  if (sub) { const [i, j] = sub.dataset.sub.split('-'), run = subs[i].sub[j].run; closeMenu(); run(); }
+  else if (item) { const x = subs[+item.dataset.item]; if (x.sub) showSub(openSub === +item.dataset.item && innerWidth <= 700 ? -1 : +item.dataset.item); else { closeMenu(); x.run(); } }
+  else if (b?.dataset.layout) setLayout(b.dataset.layout);
+  else if (b?.dataset.colour) setColour(b.dataset.colour, b);
+  else if (b?.dataset.act === 'carry') { closeMenu(); carry(); }
+  else if (b?.dataset.act === 'lock') lockNow();
+});
+const pick = (name, items) => Object.entries(items).map(([k, label]) => ({name: label, on: S[name] === k, run() { S[name] = k; drawMain(true); }}));
+const filters = () => [{name: 'Set', sub: pick('set', allSets())}, {name: 'Topic', sub: pick('topic', {all: 'All', ...Object.fromEntries([...lib.topics].sort().map(t => [t, t]))})}, {name: 'Show', sub: pick('show', SHOW)},
+  {name: 'Clear filters', run() { Object.assign(S, {set: 'all', topic: 'all', show: 'todo'}); drawMain(true); }}];
+
+/* ---------- the design menu ---------- */
+const mini = {stack: '<rect x="8" y="4" width="40" height="22" rx="5"/><rect x="8" y="13" width="40" height="22" rx="5"/><rect x="8" y="22" width="40" height="18" rx="5" class="hot"/>',
+  queue: '<rect x="8" y="4" width="40" height="15" rx="5" class="hot"/><rect x="8" y="23" width="40" height="7" rx="3.5"/><rect x="8" y="33" width="40" height="7" rx="3.5"/>',
+  gallery: '<rect x="8" y="4" width="18" height="17" rx="4" class="hot"/><rect x="30" y="4" width="18" height="17" rx="4"/><rect x="8" y="24" width="18" height="17" rx="4"/><rect x="30" y="24" width="18" height="17" rx="4"/>',
+  spot: '<rect x="2" y="10" width="14" height="24" rx="4"/><rect x="40" y="10" width="14" height="24" rx="4"/><rect x="16" y="4" width="24" height="36" rx="5" class="hot"/>'};
+const panel = () => `<h3>Layout</h3><div class="lays">${Object.entries(LAYOUTS).map(([k, [name, what]]) => `<button data-layout="${k}" aria-pressed="${design.v === k}"><svg viewBox="0 0 56 44" aria-hidden="true">${mini[k]}</svg><b>${name}</b><small>${what}</small></button>`).join('')}</div>
+  <h3>Colour</h3><div class="cols">${Object.entries(COLOURS).map(([k, name]) => `<button data-colour="${k}" aria-pressed="${design.own[design.v] === k}"><i style="background-image:url(img/${k}-small.jpg)"></i>${name}</button>`).join('')}</div>
+  <div class="more"><button data-act="carry">${svg('send')}Take marks and queue to another device</button>${locked ? `<button data-act="lock">${svg('lock')}Lock</button>` : ''}</div>`;
+const pressed = (name, k) => $('menu').querySelectorAll(`[data-${name}]`).forEach(b => b.setAttribute('aria-pressed', b.dataset[name] === k));
+function setLayout(v) {                // the menu stays open, so several can be tried in a row
+  if (v === design.v) return;
+  design.v = v; store('posts-design', design);
+  Object.assign(S, {set: 'all', topic: 'all', spot: 0});
+  pressed('layout', v); pressed('colour', design.own[v]);
+  vt(() => { scrollTo(0, 0); draw(true); });
+}
+function setColour(k, from) {
+  design.own[design.v] = k; store('posts-design', design);
+  pressed('colour', k);
+  const big = new Image();             // have the picture ready before it spreads
+  big.src = `img/${k}.jpg`;
+  big.decode().catch(() => {}).then(() => { if (design.own[design.v] === k) wipe(paint, from); });
+}
+function carry() {
+  const ids = [lib.posts.filter(usedOn).map(p => p.id), queue, [...favs]];
+  if (!ids.flat().length) return toast('Nothing to take over yet');
+  copy(`${location.href.split('#')[0]}#marks-${ids.map(l => l.join('.')).join('~')}`, null, 'Link copied. Open it on the other device.');
+}
+async function lockNow() { await keyShelf(s => s.delete('key')).catch(() => {}); location.reload(); }
+
+/* ---------- copy and save ---------- */
+const flash = b => { b.classList.add('ok'); setTimeout(() => b.classList.remove('ok'), 1600); };
+async function copy(text, b, said) {
+  try { await navigator.clipboard.writeText(text); } catch { toast('Couldn’t copy. Select the text instead.'); return false; }
+  if (b) flash(b);
+  if (said && !b?.querySelector('.say')) toast(said);
+  return true;
+}
+async function copyImage(p, b) {
+  try { await navigator.clipboard.write([new ClipboardItem({'image/png': fullImage(p).then(f => f.blob)})]); flash(b); }
+  catch { toast('Couldn’t copy the image. Use Save image.'); }
+}
+async function save(name, blob, what, silent) {       // true once it's saved or shared
+  const file = new File([blob], name, {type: blob.type});
+  if (touch && navigator.canShare?.({files: [file]})) {
+    try { await navigator.share({files: [file]}); return true; }
+    catch (e) { if (e.name !== 'AbortError') toast(e.name === 'NotAllowedError' ? 'It’s ready now. Tap once more.' : what + ' wasn’t saved'); return false; }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  if (!silent) toast(what + ' saved');
+  return true;
+}
+async function saveImage(p, b) {       // the spinner closes into a circle and draws its tick
+  if (b.classList.contains('busy')) return;
+  b.classList.add('busy');
+  let ok = false;
+  try { ok = await save(p.id + '.png', (await fullImage(p)).blob, 'The image', true); } catch { toast('The image didn’t load. Try again.'); }
+  b.classList.remove('busy');
+  if (ok) { b.classList.add('fin'); setTimeout(() => b.classList.remove('fin'), 1900); }
+}
+
+/* ---------- dialog ---------- */
+function dialog(html) {
+  $('dialog').innerHTML = `<div class="sheet" role="dialog" aria-modal="true">${html}</div>`; $('dialog').hidden = false;
+  const s = $('dialog').firstElementChild; let y0 = 0;
+  const drop = springValue([0], ([y]) => { s.style.transform = y ? `translateY(${y}px)` : ''; }, moving);
+  bindDrag(s.querySelector('header'), {start: e => { if (e.target.closest('button')) return false; y0 = e.clientY; s.style.animation = 'none'; }, move: e => drop.set([rubberBand(e.clientY - y0, 0, 900, 30)]), end: (e, {vy}) => { if (drop.value[0] + vy * .15 > 130) closeDialog(); else drop.to([0], [vy]); }});
+  s.querySelector('[data-act=shut]').focus({preventScroll: true});
+}
+const closeDialog = () => { $('dialog').hidden = true; $('dialog').innerHTML = ''; };
+
+/* ---------- taps and keys ---------- */
+const ACT = {
+  queue: () => dialog(`<header><h2>Queue</h2><button class="ic" data-act="shut" aria-label="Close">${svg('x')}</button></header><div data-queue>${queueList()}</div>`),
+  shut: closeDialog, back, fill,
+  search: () => open('search'),
+  filter: b => menu(b, filters()),
+  design: b => popup(b, panel(), 'panel'),
+  posted: () => { if (queue[0]) drop(queue[0], true); }
+};
+function tab(b) {
+  const t = b.parentElement, name = t.dataset.tabs, k = b.dataset.tab;
+  t.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  glide();
+  if (S[name] === k) return;
+  S[name] = k;
+  if (name === 'show') { S.stale = true; const l = $('setlist'); l.innerHTML = setList(l.dataset.of); return; }
+  S.spot = 0;
+  if (design.v === 'spot') { setTimeout(() => vt(() => draw()), 240); return; }
+  drawMain(true);
+  if (design.v === 'gallery') {
+    const h = document.querySelector('.v-gallery h1');
+    h.textContent = KINDS[S.tab]; decode(h);
+    document.querySelector('.v-gallery .hero p').textContent = ABOUT[S.tab];
+    document.querySelector('[data-act=filter]').hidden = S.tab === 'reports';
   }
 }
-function dropSheet() {
-  (sheet.urls || []).forEach(u => URL.revokeObjectURL(u));
-  sheet = {};
-  $('report').innerHTML = '';
-}
-function showFrame(r, text) {                        // the first version, until its article arrives
-  const frame = document.createElement('iframe');
-  frame.title = r.title;
-  frame.setAttribute('sandbox', 'allow-same-origin allow-popups allow-popups-to-escape-sandbox');   // no scripts
-  frame.srcdoc = text;
-  frame.onload = () => {
-    const doc = frame.contentDocument;
-    doc.querySelectorAll('a[href^="http"]').forEach(a => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
-    const fit = () => { frame.style.height = doc.body.offsetHeight + 'px'; };
-    new ResizeObserver(fit).observe(doc.body);
-    fit();
-  };
-  $('report').querySelector('.wait').replaceWith(frame);
-}
+document.addEventListener('click', e => {
+  if (Date.now() < quiet) { e.preventDefault(); return; }
+  if (!$('menu').hidden && !e.target.closest('#menu')) { const same = menuFrom?.contains(e.target) || $('menu').className === 'panel' && e.target.closest('[data-act=design]'); closeMenu(); if (same) return; }
+  if (e.target === $('dialog')) return closeDialog();
+  const b = e.target.closest('button'); if (!b || b.closest('#menu,.toast,#desk,#zoom,#lock')) return; const d = b.dataset;
+  if (d.tab) tab(b);
+  else if (d.open) { const l = b.closest('[data-list]'); seq = l ? [...l.querySelectorAll('[data-open]')].map(x => x.dataset.open) : []; closeDialog(); open(d.open, b.isConnected ? b : null); }
+  else if (d.set) open(d.set, b);
+  else if (d.step) step(+d.step);
+  else if (d.copy) copy(post(d.id)[d.copy], b, d.copy === 'reply' ? 'First reply copied' : 'Post copied');
+  else if (d.copyImage) copyImage(post(d.copyImage), b);
+  else if (d.saveImage) saveImage(post(d.saveImage), b);
+  else if (d.fav) { const on = !favs.has(d.fav); on ? favs.add(d.fav) : favs.delete(d.fav); store('posts-fav', [...favs]); S.stale = true; document.querySelectorAll(`[data-fav="${d.fav}"]`).forEach(x => x.setAttribute('aria-pressed', on)); }
+  else if (d.add) enqueue(d.add);
+  else if (d.mark) { const on = !usedOn(post(d.mark)); mark(d.mark, on ? today() : ''); if (on && queue.includes(d.mark)) { setQueue(queue.filter(x => x !== d.mark)); drawQueue(); syncAdd(); } }
+  else if (d.use) drop(d.use, true); else if (d.drop) drop(d.drop);
+  else if (d.more) menu(b, [{name: 'Copy post', icon: svg('copy'), run: () => copy(post(d.more).text, null, 'Post copied')}, {name: 'Post this next', icon: svg('up'), run: () => { setQueue([d.more, ...queue.filter(x => x !== d.more)]); drawQueue(); }},
+    {name: 'Mark as used', icon: svg('check'), run: () => drop(d.more, true)}, {name: 'Remove', icon: svg('x'), run: () => drop(d.more)}]);
+  else if (d.zoom) fullImage(post(d.zoom)).then(f => zoom(f.url, post(d.zoom).title, b), () => toast('The full image didn’t load'));
+  else ACT[d.act]?.(b);
+});
+document.addEventListener('input', e => { if (e.target.id === 'q') { S.q = e.target.value; $('hits').innerHTML = hits(); } });
+document.addEventListener('keydown', e => {
+  if (!lib || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === 'Escape') { if (!$('menu').hidden) closeMenu(); else if (!$('zoom').hidden) closeZoom(); else if (!$('dialog').hidden) closeDialog(); else if (shown) back(); return; }
+  if (e.target.tagName === 'INPUT' || !$('zoom').hidden || !$('dialog').hidden) return;
+  if (/^(post|report)$/.test(shown && kind(shown)) && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) step(e.key === 'ArrowLeft' ? -1 : 1);
+  if (e.key === '/' && !shown) { e.preventDefault(); open('search'); }
+});
 
-/* An article: read it here, then move it to Substack. Substack takes headings, bold, lists,
-   quotes and links from a paste but has no tables, so every exhibit is a picture. */
-function showArticle(r, art) {
-  const pics = art.blocks.filter(b => b.type === 'exhibit'), blobs = new Map();
-  const blob = e => blobs.get(e.n) || blobs.set(e.n, openBlob(e.image).catch(err => { blobs.delete(e.n); throw err; })).get(e.n);
-  const at = n => pics.find(e => e.n === +n), doneKey = 'moved-' + r.id, done = new Set(store(doneKey) || []), mine = sheet;
-  const row = (id, name) => `<li data-step="${id}"><span title="${esc(name)}">${esc(name)}</span><button type="button" data-do="${id}">Copy</button></li>`;
-  const desk = document.createElement('div');
-  desk.className = 'desk has';
-  desk.innerHTML = `<article class="article"><h1>${esc(art.title)}</h1><p class="deck">${esc(art.deck)}</p>${art.blocks.map(b => b.html || `<figure class="pic" data-n="${b.n}">
-      <button class="see" type="button" data-see="${b.n}" aria-label="See exhibit ${b.n} full size"><img width="${b.w}" height="${b.h}" alt="Exhibit ${b.n}. ${esc(b.title)}"></button>
-      <div><button type="button" data-do="${b.n}">Copy image</button><button type="button" data-save="${b.n}">Save</button></div></figure>`).join('')}</article>
-    <aside class="move" id="move" aria-label="Move to Substack"><button class="shut" type="button">Close</button><h2>Move to Substack</h2>
-      <p>Paste the text first. Marks like [Exhibit 1] show where each picture goes. Click a mark, delete it and paste the picture there.</p>
-      <ol>${row('title', 'Title')}${row('deck', 'Subtitle')}${row('text', 'All the text')}</ol>
-      <div class="go"><button class="primary" type="button" id="next-pic"></button></div>
-      <ol class="many">${pics.map(e => row(e.n, `${e.n}. ${e.title}`)).join('')}</ol>
-      <div class="go"><button class="second" type="button" id="all-pics">Save all ${pics.length} pictures</button>
-        <button class="second" type="button" id="all-in-one">Copy text and pictures together</button></div></aside>`;
-  desk.querySelectorAll('.article a[href^="http"]').forEach(a => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
-  $('report').querySelector('.wait').replaceWith(desk);
-
-  const see = new IntersectionObserver(list => list.forEach(async x => {
-    if (!x.isIntersecting) return;
-    see.unobserve(x.target);
-    const img = x.target.querySelector('img');
-    try {
-      const url = URL.createObjectURL(await blob(at(x.target.dataset.n)));
-      if (sheet !== mine) return URL.revokeObjectURL(url);
-      mine.urls.push(url); img.src = url; img.classList.add('on');
-    } catch { x.target.querySelector('div').prepend('The picture didn’t load. '); }
-  }), {rootMargin: '1200px'});
-  desk.querySelectorAll('.pic').forEach(f => see.observe(f));
-
-  const nextPic = () => pics.find(e => !done.has(String(e.n)));
-  const marks = () => {
-    desk.querySelectorAll('[data-step]').forEach(l => l.classList.toggle('ok', done.has(l.dataset.step)));
-    const e = nextPic();
-    $('next-pic').textContent = e ? `Copy picture ${e.n} of ${pics.length}` : 'Start the pictures again';
-  };
-  const tick = id => { done.add(String(id)); store(doneKey, [...done]); marks(); };
-  marks();
-
-  const clean = html => html.replace(/ (target|rel|class|style)="[^"]*"/g, '');
-  const body = figure => art.blocks.map(b => b.html ? clean(b.html) : figure(b)).join('\n');
-  const mark = e => `[Exhibit ${e.n}: ${e.title}]`;
-  const asText = html => { const d = new DOMParser().parseFromString(html.replace(/<\/(p|li|h\d|blockquote)>/g, '$&\n\n'), 'text/html'); return d.body.textContent.replace(/\n{3,}/g, '\n\n').trim(); };
-  async function put(items, said, id) {
-    try { await navigator.clipboard.write([new ClipboardItem(items)]); if (id) tick(id); toast(said); return true; }
-    catch { toast('Couldn’t copy. Try once more.'); return false; }
+/* ---------- rows: swipe for actions, grip to lift and reorder, hold to clear ---------- */
+const W = 168, ENDS = ['pointerup', 'pointercancel', 'pointerleave']; let g = null;
+document.addEventListener('pointerdown', e => {
+  const h = e.target.closest('.hold');
+  if (h) {
+    if (h.classList.contains('done')) return;
+    const from = Date.now(), label = h.querySelector('span'), shiver = calm ? null : label.animate([{translate: '0'}, {translate: '-.8px'}, {translate: '.8px'}, {translate: '0'}], {duration: 110, iterations: Infinity, delay: 1100});
+    h.classList.add('down');
+    const t = setTimeout(() => { stop(); h.classList.add('done'); vibrateOnTouch(e); quiet = Date.now() + 400; setTimeout(() => { const old = queue; setQueue([]); drawQueue(); syncAdd(); toast('Queue cleared', () => { setQueue(old); drawQueue(); syncAdd(); }); }, 750); }, 2000);
+    const stop = () => { clearTimeout(t); shiver?.cancel(); h.classList.remove('down'); ENDS.forEach(n => h.removeEventListener(n, up)); };
+    const up = () => { stop(); if (Date.now() - from < 500) { label.textContent = 'Keep holding'; setTimeout(() => { label.textContent = 'Hold to clear the queue'; }, 1300); } };
+    ENDS.forEach(n => h.addEventListener(n, up)); return;
   }
-  const rich = html => ({'text/html': new Blob([html], {type: 'text/html'}), 'text/plain': new Blob([asText(html)], {type: 'text/plain'})});
-  const act = async id => {
-    if (id === 'title' || id === 'deck') { await copy(art[id], id === 'title' ? 'Title copied' : 'Subtitle copied'); return tick(id); }
-    if (id === 'text') return put(rich(body(e => `<p>${esc(mark(e))}</p>`)), 'Text copied', id);
-    return put({'image/png': blob(at(id))}, `Picture ${id} copied`, id);
-  };
-  const dataUrl = b => new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(f.result); f.onerror = no; f.readAsDataURL(b); });
-
-  desk.onclick = async e => {
-    const b = e.target.closest('button');
-    if (!b) return;
-    if (b.dataset.do) await act(b.dataset.do);
-    else if (b.dataset.save) await save(fileName(at(b.dataset.save)), await blob(at(b.dataset.save)), 'Picture');
-    else if (b.dataset.see) { const url = b.querySelector('img').src; if (url) zoom(url, b.querySelector('img').alt, b); }
-    else if (b.id === 'next-pic') {
-      let n = nextPic();
-      if (!n) { pics.forEach(x => done.delete(String(x.n))); store(doneKey, [...done]); marks(); return; }
-      if (await act(String(n.n))) {
-        desk.querySelectorAll('.pic.next').forEach(f => f.classList.remove('next'));
-        const f = desk.querySelector(`.pic[data-n="${n.n}"]`);
-        f.classList.add('next');
-        f.scrollIntoView({block: 'center'});
-        const list = desk.querySelector('.many'), line = desk.querySelector(`[data-step="${n.n}"]`);
-        list.scrollTop = line.offsetTop - list.offsetTop - 60;
-      }
-    } else if (b.id === 'all-pics') {
-      b.disabled = true;
-      try { await saveAll(r, await Promise.all(pics.map(async x => new File([await blob(x)], fileName(x), {type: 'image/png'})))); }
-      catch { toast('The pictures didn’t save'); }
-      b.disabled = false;
-    } else if (b.id === 'all-in-one') {
-      b.disabled = true;
-      const made = Promise.all(pics.map(async x => [x.n, await dataUrl(await blob(x))])).then(l => {
-        const src = new Map(l);
-        return new Blob([body(x => `<p><img src="${src.get(x.n)}" alt="${esc(`Exhibit ${x.n}. ${x.title}`)}"></p>`)], {type: 'text/html'});
-      });
-      await put({'text/html': made, 'text/plain': new Blob([asText(body(x => `<p>${esc(mark(x))}</p>`))], {type: 'text/plain'})}, 'Text and pictures copied');
-      b.disabled = false;
-    } else if (b.classList.contains('shut')) $('move').classList.remove('up');
-  };
-  $('open-move').onclick = () => $('move').classList.toggle('up');
-}
-const fileName = e => e.file.split('/').pop();
-async function saveAll(r, files) {
-  try { if (touch && navigator.canShare?.({files})) { await navigator.share({files}); return; } }
-  catch (e) { if (e.name === 'AbortError') return; }
-  await save(r.id.replace('report-', '') + '-exhibits.zip', await zip(files), 'Pictures');
-}
-/* A plain zip without compression: pictures are compressed already. */
-async function zip(files) {
-  const table = Array.from({length: 256}, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ n >>> 1 : n >>> 1; return n >>> 0; });
-  const parts = [], index = []; let at = 0;
-  for (const f of files) {
-    const data = new Uint8Array(await f.arrayBuffer()), name = new TextEncoder().encode(f.name);
-    let crc = ~0; for (const x of data) crc = table[(crc ^ x) & 255] ^ crc >>> 8; crc = ~crc >>> 0;
-    const common = [[20, 2], [0x800, 2], [0, 2], [0, 2], [0x5c21, 2], [crc, 4], [data.length, 4], [data.length, 4], [name.length, 2], [0, 2]];
-    const head = pack([[0x04034b50, 4], ...common]);
-    parts.push(head, name, data);
-    index.push(pack([[0x02014b50, 4], [20, 2], ...common, [0, 2], [0, 2], [0, 2], [0, 4], [at, 4]]), name);
-    at += head.length + name.length + data.length;
+  const r = e.target.closest('[data-row]'); document.querySelectorAll('.face[data-out]').forEach(f => { if (!r || !r.contains(f)) { f.spring.to([0]); delete f.dataset.out; setTimeout(() => f.dataset.out || f.parentElement?.classList.remove('out'), 520); } });
+  if (!r || e.target.closest('.under') || e.button) return;
+  const f = r.querySelector('.face'), grip = e.target.closest('.grip');
+  g = {r, f, x: e.clientX, y: e.clientY, from: f.dataset.out ? -W : 0, mode: grip ? 'lift' : null, id: e.pointerId, trail: [[e.clientX, e.timeStamp]]};
+  g.spring = f.spring = f.spring || springValue([g.from], ([x]) => { f.style.transform = x ? `translateX(${x}px)` : ''; }, moving); f.spring.stop();
+  if (grip) { e.preventDefault(); r.setPointerCapture(e.pointerId); r.classList.add('lift'); vibrateOnTouch(e); g.all = [...r.parentElement.children]; g.i = g.to = g.all.indexOf(r); g.h = r.offsetHeight + 8; }
+});
+document.addEventListener('pointermove', e => {
+  if (!g || e.pointerId !== g.id) return; const dx = e.clientX - g.x, dy = e.clientY - g.y;
+  if (g.mode === 'lift') { g.r.style.transform = `translateY(${dy}px)`; const to = Math.max(0, Math.min(g.all.length - 1, g.i + Math.round(dy / g.h)));
+    if (to !== g.to || !g.set) { g.set = 1; g.to = to; g.all.forEach((x, i) => { if (x === g.r) return; x.style.transition = 'transform .22s'; const s = i > g.i && i <= to ? -1 : i < g.i && i >= to ? 1 : 0; x.style.transform = s ? `translateY(${s * g.h}px)` : ''; }); } return; }
+  if (!g.mode) { if (Math.abs(dy) > 9 && Math.abs(dy) > Math.abs(dx)) { g = null; return; } if (Math.abs(dx) < 9) return; g.mode = 'swipe'; g.f.classList.add('drag'); g.r.classList.add('out'); try { g.r.setPointerCapture(e.pointerId); } catch {} }
+  const x = rubberBand(g.from + dx, -W, 0, 46); g.now = x; g.spring.set([x]);   // past the end it stretches like rubber
+  g.trail.push([e.clientX, e.timeStamp]); while (g.trail.length > 2 && e.timeStamp - g.trail[1][1] > 90) g.trail.shift();
+});
+const release = e => {
+  if (!g || e.pointerId !== g.id) return; const k = g; g = null;
+  if (k.mode === 'swipe') {
+    const a = k.trail[0], z = k.trail.at(-1), v = e.timeStamp - z[1] > 90 ? 0 : (z[0] - a[0]) / Math.max(.008, (z[1] - a[1]) / 1000), out = k.now + v * .12 < -W / 2;
+    quiet = Date.now() + 60; k.f.classList.remove('drag'); k.spring.to([out ? -W : 0], [v]);   // a flick carries its speed into the spring
+    if (out) k.f.dataset.out = 1; else { delete k.f.dataset.out; setTimeout(() => k.f.dataset.out || k.r.classList.remove('out'), 520); }
+  } else if (k.mode === 'lift') {
+    quiet = Date.now() + 60; k.r.style.transition = 'transform .2s'; k.r.style.transform = `translateY(${(k.to - k.i) * k.h}px)`; k.r.classList.remove('lift');
+    const id = k.r.dataset.row; setTimeout(() => { const q = queue.filter(x => x !== id); q.splice(k.to, 0, id); setQueue(q); drawQueue(); }, 200);
   }
-  const size = index.reduce((n, p) => n + p.length, 0);
-  return new Blob([...parts, ...index, pack([[0x06054b50, 4], [0, 2], [0, 2], [files.length, 2], [files.length, 2], [size, 4], [at, 4], [0, 2]])], {type: 'application/zip'});
-}
-function pack(fields) {
-  const out = new Uint8Array(fields.reduce((n, f) => n + f[1], 0)), v = new DataView(out.buffer); let i = 0;
-  for (const [x, n] of fields) { if (n === 2) v.setUint16(i, x, true); else v.setUint32(i, x, true); i += n; }
-  return out;
-}
+};
+document.addEventListener('pointerup', release); document.addEventListener('pointercancel', release);
 
-/* ---------- moving around ---------- */
-let place = null;
-function draw() {
-  const item = findItem(location.hash.slice(1)), isReport = lib.reports.includes(item);
-  const tab = isReport || location.hash === '#reports' ? 'reports' : 'posts', to = item ? item.id : tab, moved = to !== place;
-  if (moved && place && !current) scrollBack[place] = scrollY;
-  if (moved && !$('zoom').hidden) closeZoom();
-  current = item; place = to;
-  $('library').hidden = !!item;
-  $('post').hidden = !item || isReport;
-  $('report').hidden = !isReport;
-  if (!isReport) dropSheet();
-  for (const id of ['find', 'sets', 'filters']) $(id).hidden = tab === 'reports';
-  [...$('tabs').children].forEach(a => a.getAttribute('href') === (tab === 'reports' ? '#reports' : '#library')
-    ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
-  if (isReport) drawReport(item); else if (item) drawPost(item); else if (tab === 'reports') drawReports(); else drawLibrary();
-  if (moved) scrollTo(0, item ? 0 : scrollBack[to] || 0);
-}
+/* the first tooltip waits, the next ones don't */
+let tipT = 0, tipOff = 0;
+if (matchMedia('(hover:hover)').matches) document.addEventListener('pointerover', e => {
+  const b = e.target.closest('[data-tip]'), t = $('tip'); clearTimeout(tipT);
+  if (!b) { if (t.classList.contains('on')) { t.classList.remove('on'); tipOff = Date.now(); } return; }
+  const show = () => { if (!b.isConnected) return; const r = b.getBoundingClientRect(); t.textContent = b.dataset.tip; t.style.left = Math.max(44, Math.min(innerWidth - 44, r.left + r.width / 2)) + 'px'; t.style.top = r.bottom + 6 + 'px'; t.classList.add('on'); };
+  if (t.classList.contains('on') || Date.now() - tipOff < 400) show(); else tipT = setTimeout(show, 550);
+});
+
+/* ---------- opening the library ---------- */
 function adopt(data) {
   lib = data;
-  lib.reports ||= [];
-  for (const p of lib.posts) p.find = [p.title, p.text, p.reply, p.public, p.weak, p.topics.join(' '), lib.sets.find(s => s.id === p.set).name].join(' ').toLowerCase();
+  const names = setNames();
+  for (const p of lib.posts) p.find = [p.title, p.text, p.reply, p.public, p.weak, p.topics.join(' '), names[p.set]].join(' ').toLowerCase();
+  for (const r of lib.reports) r.find = [r.title, r.deck, r.summary].join(' ').toLowerCase();
+  if (queue.some(id => !post(id))) setQueue(queue.filter(post));
 }
+let refreshing;
+const refresh = () => refreshing ||= (async () => {
+  let next;
+  try { next = await fetchLibrary(); }
+  catch (e) { if (e.name === 'OperationError') location.reload(); throw e; }   // the password was changed
+  if (!next) return;
+  const reading = shown && report(shown)?.article.path, y = scrollY;
+  adopt(next);
+  draw();
+  scrollTo(0, y);
+  if (shown && !(reading && report(shown)?.article.path === reading)) { const id = route(); if (id !== shown) history.replaceState(history.state, '', '#library'); render(id, true); }
+})().finally(() => { refreshing = null; });
+document.addEventListener('visibilitychange', () => { if (lib && !document.hidden) refresh().catch(() => {}); });
 function start(data) {
   adopt(data);
-  used = store('posts-used') || {};
   takeMarks();
-  $('lock-now').hidden = !locked;
-  draw();
+  draw(true);
+  const id = route();
+  if (id) { seq = []; render(id); }
 }
-const pick = (id, name) => $(id).onclick = e => {
-  const b = e.target.closest('button');
-  if (!b) return;
-  view[name] = name === 'topic' && view.topic === b.dataset.v ? '' : b.dataset.v;
-  if (name === 'set') view.topic = '';
-  const left = $(id).scrollLeft, value = b.dataset.v;
-  drawLibrary();
-  $(id).scrollLeft = left;
-  [...$(id).children].find(c => c.dataset.v === value)?.focus({preventScroll: true});
+$('unlock').onsubmit = async e => {
+  e.preventDefault();
+  const form = e.target, b = form.querySelector('button'), said = $('lock-say');
+  b.disabled = true;
+  said.textContent = 'Opening…';
+  try {
+    const lock = await (await get('lock.json', true)).json();
+    try { key = await keyFromPassword($('lock-pass').value.trim(), lock); }
+    catch {
+      said.textContent = 'That password didn’t work. Try again.';
+      form.classList.remove('shake'); form.offsetWidth; form.classList.add('shake');
+      $('lock-pass').select();
+      return;
+    }
+    const data = await fetchLibrary();
+    if ($('lock-keep').checked) await keyShelf(s => s.put(key, 'key')).catch(() => {});
+    $('lock-pass').value = '';
+    $('lock-pass').blur();
+    vt(() => { $('lock').hidden = true; start(data); });
+  } catch { said.textContent = 'Couldn’t load the library. Check your connection and try again.'; }
+  finally { b.disabled = false; }
 };
-pick('sets', 'set'); pick('topics', 'topic'); pick('state', 'state');
-$('search').oninput = e => { view.q = e.target.value.trim(); drawLibrary(); };
-$('grid').addEventListener('click', e => {
-  if (e.target.id !== 'reset') return;
-  Object.assign(view, {topic: '', state: 'all', q: '', set: ''});
-  $('search').value = '';
-  drawLibrary();
-});
-$('foot').addEventListener('click', e => {
-  if (e.target.id !== 'carry') return;
-  const ids = lib.posts.filter(usedOn).map(p => p.id);
-  if (!ids.length) return toast('No used posts yet');
-  copy(location.href.split('#')[0] + '#marks-' + ids.join('.'), 'Link copied. Open it on your other device.');
-});
-$('lock-now').onclick = async () => { await keyShelf(s => s.delete('key')).catch(() => {}); location.reload(); };
-addEventListener('hashchange', () => { if (lib) { takeMarks(); draw(); } });
-document.addEventListener('visibilitychange', () => {
-  if (lib && !document.hidden && $('zoom').hidden) refresh().catch(() => {});
-});
-addEventListener('keydown', e => {
-  if (!lib || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.key === 'Escape') { if (!$('zoom').hidden) closeZoom(); else if (current) location.hash = lib.reports.includes(current) ? 'reports' : 'library'; }
-  if (current && $('zoom').hidden && (e.key === 'ArrowLeft' || e.key === 'ArrowRight'))
-    $(lib.reports.includes(current) ? 'report' : 'post').querySelectorAll('.nav')[e.key === 'ArrowLeft' ? 0 : 1].click();
-  if (e.key === '/' && place === 'posts' && e.target.tagName !== 'INPUT') { e.preventDefault(); $('search').focus(); }
-});
-
-if (locked) startLocked();
-else fetchLibrary().then(start)
-  .catch(() => { document.body.textContent = 'The library didn’t load. Refresh to try again.'; });
+async function startLocked() {
+  try {
+    key = await keyShelf(s => s.get('key'));
+    if (key) return start(await fetchLibrary());
+  } catch { key = null; stamp = undefined; }
+  $('lock').hidden = false;
+  decode($('lock').querySelector('h1'));
 }
+addEventListener('resize', () => { glide(true); measure(); });
+if (locked) startLocked();
+else fetchLibrary().then(start).catch(() => { document.body.textContent = 'The library didn’t load. Refresh to try again.'; });
