@@ -1,0 +1,17 @@
+/* The article, set like a Substack post. The posts site uses this file too. */
+.article{max-width:728px;margin:auto;color:#1f1f23;background:#fff;font:400 19px/1.6 PWSerif,Georgia,serif;overflow-wrap:break-word}
+.article h1{font:700 clamp(33px,6vw,46px)/1.08 PWDisplay,PWSans,"Helvetica Neue",Arial,sans-serif;letter-spacing:-.026em;margin:0;text-wrap:balance;color:#111114}
+.article .deck{font-size:21px;line-height:1.42;color:#65656d;margin:14px 0 30px;text-wrap:pretty}
+.article h2{font:700 27px/1.2 PWDisplay,PWSans,"Helvetica Neue",Arial,sans-serif;letter-spacing:-.02em;margin:46px 0 12px;color:#111114;text-wrap:balance}
+.article h3{font:700 20px/1.3 PWSans,"Helvetica Neue",Arial,sans-serif;letter-spacing:-.012em;margin:32px 0 8px;color:#111114}
+.article p{margin:0 0 19px}
+.article ul,.article ol{margin:0 0 19px;padding-left:26px}.article li{margin-bottom:9px;padding-left:4px}.article li p{margin:0}
+.article strong{font-weight:700;color:#111114}
+.article a{color:inherit;text-decoration:underline;text-decoration-color:#a9a9b1;text-underline-offset:3px}
+.article blockquote{margin:32px 0;padding:0 0 0 20px;border-left:3px solid #e2553a}
+.article blockquote p{font-size:24px;line-height:1.36;letter-spacing:-.006em;margin:0;color:#111114;text-wrap:pretty}
+.article hr{border:0;border-top:1px solid #dcdce1;margin:36px 0}
+.article img{display:block;width:100%;height:auto}
+.article>img{margin:30px 0 32px}
+@media(max-width:600px){.article{font-size:18px}.article .deck{font-size:19px}.article h2{font-size:25px}.article blockquote p{font-size:22px}}
+@media screen{body>.article{padding:40px 20px 80px;max-width:768px}}

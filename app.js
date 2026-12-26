@@ -277,13 +277,7 @@ async function showImage(p) {
   if (!full.url) return;
   const {blob, url} = full;
   $('big').innerHTML = `<img alt="${esc(p.title)}" src="${url}">`;
-  $('big').onclick = () => {
-    $('zoom').innerHTML = `<img alt="${esc(p.title)}" src="${url}"><button type="button">Close</button>`;
-    $('zoom').hidden = false;
-    $('zoom').scrollTo(0, 0);
-    document.body.style.overflow = 'hidden';
-    $('zoom').querySelector('button').focus();
-  };
+  $('big').onclick = () => zoom(url, p.title, $('big'));
   $('save').disabled = $('copy-image').disabled = false;
   $('save').onclick = () => save(p.id + '.png', blob, 'Image');
   $('copy-image').onclick = async () => {
@@ -291,62 +285,190 @@ async function showImage(p) {
     catch { toast('Couldn’t copy the image. Use Save image.'); }
   };
 }
-function closeZoom() { $('zoom').hidden = true; $('zoom').innerHTML = ''; document.body.style.overflow = ''; $('big')?.focus(); }
+let zoomFrom = null;
+function zoom(url, alt, from) {
+  zoomFrom = from;
+  $('zoom').innerHTML = `<img alt="${esc(alt)}" src="${url}"><button type="button">Close</button>`;
+  $('zoom').hidden = false;
+  $('zoom').scrollTo(0, 0);
+  document.body.style.overflow = 'hidden';
+  $('zoom').querySelector('button').focus();
+}
+function closeZoom() { $('zoom').hidden = true; $('zoom').innerHTML = ''; document.body.style.overflow = ''; zoomFrom?.focus({preventScroll: true}); }
 $('zoom').onclick = closeZoom;
 
 /* ---------- reports ---------- */
-const reportFile = r => `ProcessWindow ${r.title.replace(/[^\w\s-]/g, '').trim()}.pdf`;
+const thousands = n => n.toLocaleString('en-GB');
 function drawReports() {
-  $('grid').innerHTML = lib.reports.length ? `<ul class="reports">${lib.reports.map(r => `<li>
-    <a class="cover" href="#${r.id}" tabindex="-1" aria-hidden="true"><img alt="" data-id="${r.id}"></a>
-    <div class="about"><h2><a href="#${r.id}">${esc(r.title)}</a></h2><p>${esc(r.summary)}</p>
-      <small>${esc([niceDate(r.date), `${r.pages} pages`, `${r.minutes} min read`].join(', '))}</small>
-      <div><a class="primary" href="#${r.id}">Read</a><button class="second" type="button" data-pdf="${r.id}">Save PDF</button></div></div></li>`).join('')}</ul>`
+  $('grid').innerHTML = lib.reports.length ? `<ul class="reports">${lib.reports.map(r => `<li><a href="#${r.id}"><span class="cover"><img alt="" data-id="${r.id}"></span>
+    <span class="about"><strong>${esc(r.title)}</strong><span>${esc(r.summary)}</span>
+    <small>${esc([niceDate(r.date), r.article ? `${thousands(r.words)} words` : 'first version', r.article && `${r.exhibits} exhibits`].filter(Boolean).join(', '))}</small></span></a></li>`).join('')}</ul>`
     : '<div class="empty"><h2>No reports yet</h2><p>They appear here when they are ready.</p></div>';
   document.querySelectorAll('.cover img').forEach(i => watcher.observe(i));
-  $('foot').innerHTML = '<span>Drafts to read. The PDF is the same report, laid out for print.</span>';
-}
-async function savePdf(r, button) {
-  button.disabled = true;
-  try { await save(reportFile(r), await load(r, 'pdf'), 'PDF'); }
-  catch { toast('The PDF didn’t load'); }
-  button.disabled = false;
+  $('foot').innerHTML = '<span>Drafts to read, ready to move to Substack.</span>';
 }
 let sheet = {};
 async function drawReport(r) {
-  if (sheet.path === r.html.path) return;            // already on screen, keep the reader's place
-  sheet = {path: r.html.path};
-  const i = lib.reports.indexOf(r);
+  const file = r.article || r.html;
+  if (sheet.path === file.path) return;              // already on screen, keep the reader's place
+  dropSheet();
+  sheet = {path: file.path, urls: []};
+  const mine = sheet, i = lib.reports.indexOf(r);
   const nav = (q, label, d) => `<a class="nav" aria-label="${label}" ${q ? `href="#${q.id}"` : 'aria-disabled="true"'}><svg viewBox="0 0 20 20"><path d="${d}"/></svg></a>`;
   $('report').innerHTML = `<div class="bar"><a class="back" href="#reports">Reports</a>
     ${nav(lib.reports[i - 1], 'Previous report', 'm12.5 4-6 6 6 6')}${nav(lib.reports[i + 1], 'Next report', 'm7.5 4 6 6-6 6')}
-    <button class="primary" type="button" data-pdf="${r.id}">Save PDF</button></div><p>Opening…</p>`;
+    ${r.article ? '<button class="primary" type="button" id="open-move">Copy</button>' : ''}</div><p class="wait">Opening…</p>`;
   try {
-    const text = await (await load(r, 'html')).text();
-    if (current?.id !== r.id) return;
-    const frame = document.createElement('iframe');
-    frame.title = r.title;
-    frame.setAttribute('sandbox', 'allow-same-origin allow-popups allow-popups-to-escape-sandbox');   // no scripts
-    frame.srcdoc = text;
-    frame.onload = () => {
-      const doc = frame.contentDocument;
-      doc.querySelectorAll('a[href^="http"]').forEach(a => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
-      const fit = () => { frame.style.height = doc.body.offsetHeight + 'px'; };
-      new ResizeObserver(fit).observe(doc.body);
-      doc.addEventListener('keydown', e => { if (e.key === 'Escape') location.hash = 'reports'; });
-      fit();
-    };
-    $('report').querySelector('p').replaceWith(frame);
+    const text = await (await load(r, r.article ? 'article' : 'html')).text();
+    if (sheet !== mine) return;
+    if (r.article) showArticle(r, JSON.parse(text)); else showFrame(r, text);
   } catch {
+    if (sheet !== mine) return;
     sheet = {};
-    const p = $('report').querySelector('p');
+    const p = $('report').querySelector('.wait');
     if (p) p.textContent = 'The report didn’t load. Go back and try again.';
   }
 }
-document.addEventListener('click', e => {
-  const b = e.target.closest('[data-pdf]');
-  if (b) savePdf(findItem(b.dataset.pdf), b);
-});
+function dropSheet() {
+  (sheet.urls || []).forEach(u => URL.revokeObjectURL(u));
+  sheet = {};
+  $('report').innerHTML = '';
+}
+function showFrame(r, text) {                        // the first version, until its article arrives
+  const frame = document.createElement('iframe');
+  frame.title = r.title;
+  frame.setAttribute('sandbox', 'allow-same-origin allow-popups allow-popups-to-escape-sandbox');   // no scripts
+  frame.srcdoc = text;
+  frame.onload = () => {
+    const doc = frame.contentDocument;
+    doc.querySelectorAll('a[href^="http"]').forEach(a => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
+    const fit = () => { frame.style.height = doc.body.offsetHeight + 'px'; };
+    new ResizeObserver(fit).observe(doc.body);
+    fit();
+  };
+  $('report').querySelector('.wait').replaceWith(frame);
+}
+
+/* An article: read it here, then move it to Substack. Substack takes headings, bold, lists,
+   quotes and links from a paste but has no tables, so every exhibit is a picture. */
+function showArticle(r, art) {
+  const pics = art.blocks.filter(b => b.type === 'exhibit'), blobs = new Map();
+  const blob = e => blobs.get(e.n) || blobs.set(e.n, openBlob(e.image).catch(err => { blobs.delete(e.n); throw err; })).get(e.n);
+  const at = n => pics.find(e => e.n === +n), doneKey = 'moved-' + r.id, done = new Set(store(doneKey) || []), mine = sheet;
+  const row = (id, name) => `<li data-step="${id}"><span title="${esc(name)}">${esc(name)}</span><button type="button" data-do="${id}">Copy</button></li>`;
+  const desk = document.createElement('div');
+  desk.className = 'desk has';
+  desk.innerHTML = `<article class="article"><h1>${esc(art.title)}</h1><p class="deck">${esc(art.deck)}</p>${art.blocks.map(b => b.html || `<figure class="pic" data-n="${b.n}">
+      <button class="see" type="button" data-see="${b.n}" aria-label="See exhibit ${b.n} full size"><img width="${b.w}" height="${b.h}" alt="Exhibit ${b.n}. ${esc(b.title)}"></button>
+      <div><button type="button" data-do="${b.n}">Copy image</button><button type="button" data-save="${b.n}">Save</button></div></figure>`).join('')}</article>
+    <aside class="move" id="move" aria-label="Move to Substack"><button class="shut" type="button">Close</button><h2>Move to Substack</h2>
+      <p>Paste the text first. Marks like [Exhibit 1] show where each picture goes. Click a mark, delete it and paste the picture there.</p>
+      <ol>${row('title', 'Title')}${row('deck', 'Subtitle')}${row('text', 'All the text')}</ol>
+      <div class="go"><button class="primary" type="button" id="next-pic"></button></div>
+      <ol class="many">${pics.map(e => row(e.n, `${e.n}. ${e.title}`)).join('')}</ol>
+      <div class="go"><button class="second" type="button" id="all-pics">Save all ${pics.length} pictures</button>
+        <button class="second" type="button" id="all-in-one">Copy text and pictures together</button></div></aside>`;
+  desk.querySelectorAll('.article a[href^="http"]').forEach(a => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
+  $('report').querySelector('.wait').replaceWith(desk);
+
+  const see = new IntersectionObserver(list => list.forEach(async x => {
+    if (!x.isIntersecting) return;
+    see.unobserve(x.target);
+    const img = x.target.querySelector('img');
+    try {
+      const url = URL.createObjectURL(await blob(at(x.target.dataset.n)));
+      if (sheet !== mine) return URL.revokeObjectURL(url);
+      mine.urls.push(url); img.src = url; img.classList.add('on');
+    } catch { x.target.querySelector('div').prepend('The picture didn’t load. '); }
+  }), {rootMargin: '1200px'});
+  desk.querySelectorAll('.pic').forEach(f => see.observe(f));
+
+  const nextPic = () => pics.find(e => !done.has(String(e.n)));
+  const marks = () => {
+    desk.querySelectorAll('[data-step]').forEach(l => l.classList.toggle('ok', done.has(l.dataset.step)));
+    const e = nextPic();
+    $('next-pic').textContent = e ? `Copy picture ${e.n} of ${pics.length}` : 'Start the pictures again';
+  };
+  const tick = id => { done.add(String(id)); store(doneKey, [...done]); marks(); };
+  marks();
+
+  const clean = html => html.replace(/ (target|rel|class|style)="[^"]*"/g, '');
+  const body = figure => art.blocks.map(b => b.html ? clean(b.html) : figure(b)).join('\n');
+  const mark = e => `[Exhibit ${e.n}: ${e.title}]`;
+  const asText = html => { const d = new DOMParser().parseFromString(html.replace(/<\/(p|li|h\d|blockquote)>/g, '$&\n\n'), 'text/html'); return d.body.textContent.replace(/\n{3,}/g, '\n\n').trim(); };
+  async function put(items, said, id) {
+    try { await navigator.clipboard.write([new ClipboardItem(items)]); if (id) tick(id); toast(said); return true; }
+    catch { toast('Couldn’t copy. Try once more.'); return false; }
+  }
+  const rich = html => ({'text/html': new Blob([html], {type: 'text/html'}), 'text/plain': new Blob([asText(html)], {type: 'text/plain'})});
+  const act = async id => {
+    if (id === 'title' || id === 'deck') { await copy(art[id], id === 'title' ? 'Title copied' : 'Subtitle copied'); return tick(id); }
+    if (id === 'text') return put(rich(body(e => `<p>${esc(mark(e))}</p>`)), 'Text copied', id);
+    return put({'image/png': blob(at(id))}, `Picture ${id} copied`, id);
+  };
+  const dataUrl = b => new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(f.result); f.onerror = no; f.readAsDataURL(b); });
+
+  desk.onclick = async e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.do) await act(b.dataset.do);
+    else if (b.dataset.save) await save(fileName(at(b.dataset.save)), await blob(at(b.dataset.save)), 'Picture');
+    else if (b.dataset.see) { const url = b.querySelector('img').src; if (url) zoom(url, b.querySelector('img').alt, b); }
+    else if (b.id === 'next-pic') {
+      let n = nextPic();
+      if (!n) { pics.forEach(x => done.delete(String(x.n))); store(doneKey, [...done]); marks(); return; }
+      if (await act(String(n.n))) {
+        desk.querySelectorAll('.pic.next').forEach(f => f.classList.remove('next'));
+        const f = desk.querySelector(`.pic[data-n="${n.n}"]`);
+        f.classList.add('next');
+        f.scrollIntoView({block: 'center'});
+        const list = desk.querySelector('.many'), line = desk.querySelector(`[data-step="${n.n}"]`);
+        list.scrollTop = line.offsetTop - list.offsetTop - 60;
+      }
+    } else if (b.id === 'all-pics') {
+      b.disabled = true;
+      try { await saveAll(r, await Promise.all(pics.map(async x => new File([await blob(x)], fileName(x), {type: 'image/png'})))); }
+      catch { toast('The pictures didn’t save'); }
+      b.disabled = false;
+    } else if (b.id === 'all-in-one') {
+      b.disabled = true;
+      const made = Promise.all(pics.map(async x => [x.n, await dataUrl(await blob(x))])).then(l => {
+        const src = new Map(l);
+        return new Blob([body(x => `<p><img src="${src.get(x.n)}" alt="${esc(`Exhibit ${x.n}. ${x.title}`)}"></p>`)], {type: 'text/html'});
+      });
+      await put({'text/html': made, 'text/plain': new Blob([asText(body(x => `<p>${esc(mark(x))}</p>`))], {type: 'text/plain'})}, 'Text and pictures copied');
+      b.disabled = false;
+    } else if (b.classList.contains('shut')) $('move').classList.remove('up');
+  };
+  $('open-move').onclick = () => $('move').classList.toggle('up');
+}
+const fileName = e => e.file.split('/').pop();
+async function saveAll(r, files) {
+  try { if (touch && navigator.canShare?.({files})) { await navigator.share({files}); return; } }
+  catch (e) { if (e.name === 'AbortError') return; }
+  await save(r.id.replace('report-', '') + '-exhibits.zip', await zip(files), 'Pictures');
+}
+/* A plain zip without compression: pictures are compressed already. */
+async function zip(files) {
+  const table = Array.from({length: 256}, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ n >>> 1 : n >>> 1; return n >>> 0; });
+  const parts = [], index = []; let at = 0;
+  for (const f of files) {
+    const data = new Uint8Array(await f.arrayBuffer()), name = new TextEncoder().encode(f.name);
+    let crc = ~0; for (const x of data) crc = table[(crc ^ x) & 255] ^ crc >>> 8; crc = ~crc >>> 0;
+    const common = [[20, 2], [0x800, 2], [0, 2], [0, 2], [0x5c21, 2], [crc, 4], [data.length, 4], [data.length, 4], [name.length, 2], [0, 2]];
+    const head = pack([[0x04034b50, 4], ...common]);
+    parts.push(head, name, data);
+    index.push(pack([[0x02014b50, 4], [20, 2], ...common, [0, 2], [0, 2], [0, 2], [0, 4], [at, 4]]), name);
+    at += head.length + name.length + data.length;
+  }
+  const size = index.reduce((n, p) => n + p.length, 0);
+  return new Blob([...parts, ...index, pack([[0x06054b50, 4], [0, 2], [0, 2], [files.length, 2], [files.length, 2], [size, 4], [at, 4], [0, 2]])], {type: 'application/zip'});
+}
+function pack(fields) {
+  const out = new Uint8Array(fields.reduce((n, f) => n + f[1], 0)), v = new DataView(out.buffer); let i = 0;
+  for (const [x, n] of fields) { if (n === 2) v.setUint16(i, x, true); else v.setUint32(i, x, true); i += n; }
+  return out;
+}
 
 /* ---------- moving around ---------- */
 let place = null;
@@ -359,7 +481,7 @@ function draw() {
   $('library').hidden = !!item;
   $('post').hidden = !item || isReport;
   $('report').hidden = !isReport;
-  if (!isReport) { sheet = {}; $('report').innerHTML = ''; }
+  if (!isReport) dropSheet();
   for (const id of ['find', 'sets', 'filters']) $(id).hidden = tab === 'reports';
   [...$('tabs').children].forEach(a => a.getAttribute('href') === (tab === 'reports' ? '#reports' : '#library')
     ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
